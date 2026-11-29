@@ -369,7 +369,7 @@ class Team:
             return self.tools.validate(actions_from(args["actions"]))
         raise ValueError(f"unknown tool {name!r}")
 
-    def check_decision(self, args):
+    def check_decision(self, args, *, conversation):
         """Final-decision rules shared by the single agent and the supervisor."""
         decision = args.get("decision")
         explanation = str(args.get("explanation", "")).strip()
@@ -391,6 +391,9 @@ class Team:
             raise SubmissionRejected(f"forecast these SKUs before acting on them: {unforecast}")
         check = self.tools.validate(actions)  # Mandatory; charged like any validation.
         self.c.charge(tool_calls=1)
+        self.c.trace(
+            {"kind": "tool", "conv": conversation, "tool": check["tool"], "response": check}
+        )
         self.evidence.append(check["tool_call_id"])
         if not check["result"]["feasible"]:
             raise SubmissionRejected(
@@ -645,6 +648,7 @@ class Conversation:
                 "message": reply.message,
                 "finish_reason": reply.finish_reason,
                 "model": reply.model,
+                "usage_reported": reply.usage_reported,
                 "usage": {
                     "input_tokens": reply.input_tokens,
                     "output_tokens": reply.output_tokens,
@@ -704,7 +708,7 @@ def run_decision_conversation(team: Team, specs, system, handlers_for=None) -> O
         team,
         "main",
         specs=specs,
-        finish=lambda conv, args: outcome_record(team.check_decision(args)),
+        finish=lambda conv, args: outcome_record(team.check_decision(args, conversation=conv.conv)),
     )
     if handlers_for:
         main.handlers = handlers_for(main)

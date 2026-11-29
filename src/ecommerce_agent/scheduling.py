@@ -20,6 +20,8 @@ from ecommerce_agent.oversight import Oversight, audit
 from ecommerce_agent.persistence import ServiceError, transaction
 
 TERMINAL = ("PROPOSED", "NO_OP", "ESCALATED", "TIMED_OUT", "FAILED")
+WORKER_LEASE_SECONDS = 150
+WORKER_WALL_SECONDS = 90
 USAGE_KEYS = (
     "model_calls",
     "input_tokens",
@@ -170,8 +172,8 @@ class InvestigationWorker:
         tenant,
         controllers=None,
         *,
-        lease_seconds=150,
-        wall_seconds=90,
+        lease_seconds=WORKER_LEASE_SECONDS,
+        wall_seconds=WORKER_WALL_SECONDS,
         failpoint=None,
     ):
         if not 1 <= lease_seconds <= 600 or wall_seconds >= lease_seconds:

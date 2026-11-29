@@ -101,6 +101,8 @@ def test_grounded_proposal_is_validated_and_waits_for_the_merchant(env):
     assert (row["usage"]["model_calls"], row["usage"]["tool_calls"]) == (2, 3)
     assert row["usage"]["output_tokens"] == 400 and row["usage"]["reasoning_tokens"] == 240
     assert all(e.startswith("tool:") for e in row["outcome"]["evidence_ids"])
+    recorded = [trace["response"]["tool_call_id"] for trace in traces(env) if trace.get("response")]
+    assert row["outcome"]["evidence_ids"] == recorded  # Includes mandatory submission validation.
     with transaction(env["admin"]) as conn:
         proposal = conn.execute("SELECT status,payload FROM app.proposals").fetchone()
         approvals = conn.execute("SELECT 1 FROM app.approvals").fetchall()

@@ -1,4 +1,4 @@
-"""Local data, simulation, and approval-service commands. No paid model calls."""
+"""Local data, simulation, evaluation, and approval-service commands."""
 
 import argparse
 import hashlib
@@ -93,6 +93,19 @@ def main() -> None:
     )
     episode_parser.add_argument("--keep-database", action="store_true")
     episode_parser.add_argument("--check-offline", action="store_true")
+    from ecommerce_agent.comparison import CONTROLLERS
+
+    comparison = commands.add_parser(
+        "compare-episodes", help="Compare matched persisted development episodes"
+    )
+    comparison.add_argument("--data-dir", type=Path, default=Path("var/data/m5"))
+    comparison.add_argument("--output", type=Path, default=Path("var/comparisons"))
+    comparison.add_argument("--seeds", type=int, nargs="+", default=[20261119])
+    comparison.add_argument("--replicates", type=int, default=1)
+    comparison.add_argument("--controllers", choices=CONTROLLERS, nargs="+", default=CONTROLLERS)
+    comparison.add_argument("--input-rate", help="USD per million provider-reported input tokens")
+    comparison.add_argument("--output-rate", help="USD per million provider-reported output tokens")
+    comparison.add_argument("--dry-run", action="store_true", help="Write the matched plan only")
     data_parser = commands.add_parser(
         "prepare-data", help="Curate ten M5 products using training data"
     )
@@ -169,23 +182,48 @@ def main() -> None:
         else:
             outcome = InvestigationWorker(dsn, args.tenant).run_once()
             result = {"status": "idle" if outcome is None else "completed", "result": outcome}
-    elif args.command == "episode":
-        from ecommerce_agent.episode import run_persisted_episode
+    elif args.command == "compare-episodes":
+        from ecommerce_agent.budget import TokenRates
+        from ecommerce_agent.comparison import compare_episodes
 
-        report = run_persisted_episode(
-            args.data_dir,
-            Scenario(
-                scenario_id=f"dev-{args.scenario}-001",
-                family=args.scenario,
-                seed=args.seed,
-                replicate=args.replicate,
-            ),
-            args.controller,
-            output=args.output,
-            config=load_config(args.config),
-            keep_database=args.keep_database,
-            check_offline=args.check_offline,
-        )
+        if (args.input_rate is None) != (args.output_rate is None):
+            parser.error("--input-rate and --output-rate must be supplied together")
+        try:
+            rates = None
+            if args.input_rate is not None:
+                rates = TokenRates(Decimal(args.input_rate), Decimal(args.output_rate))
+            result = compare_episodes(
+                args.data_dir,
+                args.output,
+                config=load_config(args.config),
+                seeds=args.seeds,
+                replicates=args.replicates,
+                controllers=args.controllers,
+                rates=rates,
+                dry_run=args.dry_run,
+            )
+        except (ValueError, ArithmeticError, OSError) as exc:
+            parser.error(str(exc))
+    elif args.command == "episode":
+        from ecommerce_agent.episode import EpisodeFailure, run_persisted_episode
+
+        try:
+            report = run_persisted_episode(
+                args.data_dir,
+                Scenario(
+                    scenario_id=f"dev-{args.scenario}-001",
+                    family=args.scenario,
+                    seed=args.seed,
+                    replicate=args.replicate,
+                ),
+                args.controller,
+                output=args.output,
+                config=load_config(args.config),
+                keep_database=args.keep_database,
+                check_offline=args.check_offline,
+            )
+        except EpisodeFailure as exc:
+            parser.exit(1, f"{exc}\n")
         result = {
             key: report.get(key)
             for key in (
@@ -283,6 +321,8 @@ def main() -> None:
             },
         }
     print(json.dumps(result, indent=2, sort_keys=True))
+    if args.command == "compare-episodes" and result["status"] == "failed":
+        raise SystemExit(1)
 
 
 if __name__ == "__main__":
