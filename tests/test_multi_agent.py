@@ -102,7 +102,11 @@ def test_supervisor_delegates_and_reconciles_one_validated_proposal(env):
     usage = investigations(env)[0]["usage"]
     assert (usage["model_calls"], usage["delegations"]) == (5, 2)
     assert usage["tool_calls"] == 4  # Snapshot, one briefing forecast, a forecast, validation.
-    convs = {t.get("conv") for t in traces(env)}
+    records = traces(env)
+    validation = next(t for t in records if t["kind"] == "tool")
+    assert validation["conv"] == "main"
+    assert validation["response"]["tool_call_id"] in result["evidence_ids"]
+    convs = {t["conv"] for t in records}
     assert "main" in convs and any(c.startswith("inventory:") for c in convs)
 
 
