@@ -13,6 +13,7 @@ import json
 import time
 from dataclasses import replace
 from pathlib import Path
+from tempfile import mkdtemp
 from uuid import uuid4
 
 import psycopg
@@ -21,6 +22,12 @@ from psycopg.conninfo import conninfo_to_dict
 
 from ecommerce_agent.config import ProjectConfig, load_config
 from ecommerce_agent.durable_simulator import checkpoint, restore
+from ecommerce_agent.episode_evidence import (
+    controller_limits,
+    redact_evidence,
+    tool_record,
+    write_json,
+)
 from ecommerce_agent.forecasting import SalesHistory, load_history
 from ecommerce_agent.local_database import start_database
 from ecommerce_agent.monitoring import Monitor, thresholds_record
@@ -39,6 +46,16 @@ from ecommerce_agent.simulation import Initialization, Scenario, Simulator, init
 from ecommerce_agent.workers import Worker
 
 MERCHANT = "evaluation-merchant"
+EPISODE_RUNTIME = Path("var/runtime/episodes")
+
+
+class EpisodeFailure(RuntimeError):
+    def __init__(self, stage, error_type, database):
+        self.stage, self.error_type, self.database = stage, error_type, database
+        message = f"Episode {stage} failed ({error_type})"
+        if database:
+            message += f"; database {database} retained or awaiting cleanup"
+        super().__init__(message)
 
 
 def seed_merchant(admin_dsn, tenant):
@@ -76,6 +93,7 @@ class EpisodeRunner:
         self.runtime_dir = runtime_dir
         self.database = "ec_ep_" + uuid4().hex[:12]
         self.events = []
+        self.admin = None
 
     def setup(self):
         self.admin = create_database(self.server_dsn, self.database)
@@ -177,18 +195,34 @@ class EpisodeRunner:
                 "SELECT checkpoint FROM evaluator.sandbox_state WHERE tenant_id=%s", (self.tenant,)
             ).fetchone()["checkpoint"]
             investigations = conn.execute(
-                "SELECT run_id,source,review_day,controller,state,attempts,outcome,usage "
-                "FROM app.investigations WHERE tenant_id=%s ORDER BY review_day",
+                "SELECT run_id,source,review_day,controller,state,attempts,max_attempts,"
+                "outcome,usage,request,last_error FROM app.investigations "
+                "WHERE tenant_id=%s ORDER BY review_day,run_id",
                 (self.tenant,),
             ).fetchall()
             proposals = conn.execute(
-                "SELECT run_id,status,payload->'actions' AS actions FROM app.proposals "
-                "WHERE tenant_id=%s ORDER BY created_at",
+                "SELECT p.run_id,p.proposal_id,p.status,p.payload,p.payload_hash,"
+                "e.data->>'explanation' AS explanation FROM app.proposals p "
+                "LEFT JOIN app.audit_events e ON e.tenant_id=p.tenant_id "
+                "AND e.kind='proposal_submitted' AND e.data->>'proposal_id'=p.proposal_id::text "
+                "WHERE p.tenant_id=%s ORDER BY p.created_at,p.proposal_id",
+                (self.tenant,),
+            ).fetchall()
+            approvals = conn.execute(
+                "SELECT proposal_id,payload_hash,approver_user_id,approved_at FROM app.approvals "
+                "WHERE tenant_id=%s ORDER BY approved_at,proposal_id",
                 (self.tenant,),
             ).fetchall()
             receipts = conn.execute(
-                "SELECT count(*) AS n FROM app.executions WHERE tenant_id=%s", (self.tenant,)
-            ).fetchone()["n"]
+                "SELECT receipt FROM app.executions WHERE tenant_id=%s "
+                "ORDER BY committed_at,execution_id",
+                (self.tenant,),
+            ).fetchall()
+            traces = conn.execute(
+                "SELECT run_id,sequence,data FROM app.thread_records WHERE tenant_id=%s "
+                "AND kind='trace' ORDER BY run_id,sequence",
+                (self.tenant,),
+            ).fetchall()
             alerts = conn.execute(
                 "SELECT alert_type,count(*) AS n FROM app.alerts WHERE tenant_id=%s "
                 "GROUP BY alert_type ORDER BY alert_type",
@@ -201,25 +235,99 @@ class EpisodeRunner:
         for row in investigations:
             for key, value in row["usage"].items():
                 usage[key] = usage.get(key, 0) + value
-        return {
+        for row in investigations:
+            outcome = row["outcome"] or {}
+            row["outcome_kind"] = outcome.get("kind")
+            proposal = next((p for p in proposals if p["run_id"] == row["run_id"]), None)
+            row["explanation"] = outcome.get("explanation") or (
+                proposal["explanation"] if proposal else None
+            )
+            row["evidence_ids"] = outcome.get(
+                "evidence_ids", proposal["payload"]["evidence_ids"] if proposal else []
+            )
+        tools = [record for trace in traces if (record := tool_record(trace)) is not None]
+        briefings = [
+            {
+                "run_id": trace["run_id"],
+                "sequence": trace["sequence"],
+                "conversation": trace["data"]["conv"],
+                "content": json.loads(trace["data"]["messages"][1]["content"]),
+            }
+            for trace in traces
+            if trace["data"].get("kind") == "agent_start"
+        ]
+        model_usage = [
+            {"run_id": trace["run_id"], "sequence": trace["sequence"]}
+            | {
+                key: trace["data"].get(key)
+                for key in ("n", "conv", "model", "usage_reported", "usage")
+            }
+            for trace in traces
+            if trace["data"].get("kind") == "agent_model_response"
+        ]
+        report = {
             "controller": self.controller,
             "scenario": vars(self.initial.world.scenario),
             "database": self.database,
             "elapsed_seconds": round(elapsed, 2),
             "metrics": engine.metrics(),
-            "investigations": [
-                {k: row[k] for k in ("review_day", "state", "attempts", "usage")}
-                | {"outcome_kind": (row["outcome"] or {}).get("kind")}
-                for row in investigations
-            ],
-            "proposals": [dict(p) for p in proposals],
-            "receipts": receipts,
+            "investigations": investigations,
+            "proposals": [row | {"actions": row["payload"]["actions"]} for row in proposals],
+            "receipts": len(receipts),
             "alerts_opened": {a["alert_type"]: a["n"] for a in alerts},
             "usage": usage,
             "model_calls": usage.get("model_calls", 0),
             "monitor": thresholds_record(),
             "events": self.events,
+            "configuration": self.config.model_dump(mode="json"),
+            "controller_limits": controller_limits(self.config, self.controller),
+            "tools": tools,
+            "briefings": briefings,
+            "approvals": approvals,
+            "execution_receipts": [record["receipt"] for record in receipts],
+            "model_usage": model_usage,
         }
+        return redact_evidence(
+            report, dsns=(self.server_dsn, self.admin, *self.services.values()), token=self.token
+        )
+
+    def export(self, path, report):
+        config = self.config.simulation
+        write_json(
+            path,
+            {
+                "schema_version": "1.0.0",
+                "episode_id": self.database,
+                "controller": self.controller,
+                "configuration": report["configuration"],
+                "effective_controller_limits": report["controller_limits"],
+                "controller_evidence": {
+                    key: report[key] for key in ("investigations", "tools", "briefings", "monitor")
+                },
+                "application_records": {
+                    key: report[key] for key in ("proposals", "approvals", "execution_receipts")
+                },
+                "evaluator_only": {
+                    key: report[key]
+                    for key in (
+                        "scenario",
+                        "usage",
+                        "model_usage",
+                        "elapsed_seconds",
+                        "metrics",
+                        "alerts_opened",
+                        "events",
+                    )
+                }
+                | {
+                    "metric_horizons_days": {
+                        "core": config.episode_days,
+                        "extended": config.episode_days + config.continuation_days,
+                    },
+                    "offline_metrics_match": report.get("offline_metrics_match"),
+                },
+            },
+        )
 
 
 def run_persisted_episode(
@@ -234,31 +342,38 @@ def run_persisted_episode(
 ):
     from ecommerce_agent.controllers import controller_registry
 
+    if check_offline and controller != "fixed":
+        raise ValueError("the offline harness exists only for the fixed controller")
     config = config or load_config()
     history = load_history(data_dir, tenant_id="m5")
+    initial = initialize_store(data_dir, scenario, config)
+    output.mkdir(parents=True, exist_ok=True)
+    destination = Path(mkdtemp(prefix="episode-", dir=output))
+    evidence = destination / "evidence.json"
     runner = EpisodeRunner(
-        initialize_store(data_dir, scenario, config),
+        initial,
         history,
         config,
         controller_registry(history),
         controller,
-        runtime_dir=output / "runtime",
+        runtime_dir=EPISODE_RUNTIME,
     )
-    runner.setup()
+    stage = "setup"
     try:
+        runner.setup()
+        stage = "execution"
         report = runner.run()
-    finally:
-        runner.teardown(keep_database)
-    if check_offline:
-        if controller != "fixed":
-            raise ValueError("the offline harness exists only for the fixed controller")
-        from ecommerce_agent.simulation import run_episode
+        if check_offline:
+            from ecommerce_agent.simulation import run_episode
 
-        offline = run_episode(
-            data_dir, output / "offline" / runner.database, scenario, "fixed", config
-        )
-        report["offline_metrics_match"] = offline["metrics"] == report["metrics"]
-    name = f"{scenario.scenario_id}-r{scenario.replicate}-{controller}"
-    output.mkdir(parents=True, exist_ok=True)
-    (output / f"{name}.json").write_text(json.dumps(report, indent=2, sort_keys=True, default=str))
-    return report | {"report": str(output / f"{name}.json")}
+            stage = "offline check"
+            offline = run_episode(data_dir, destination / "offline", scenario, "fixed", config)
+            report["offline_metrics_match"] = offline["metrics"] == report["metrics"]
+        stage = "evidence export"
+        runner.export(evidence, report)
+        stage = "teardown"
+        runner.teardown(keep_database)
+    except Exception as exc:
+        database = runner.database if runner.admin else None
+        raise EpisodeFailure(stage, type(exc).__name__, database) from None
+    return report | {"report": str(evidence)}

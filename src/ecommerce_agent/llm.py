@@ -30,6 +30,7 @@ class ModelReply:
     output_tokens: int  # includes reasoning tokens, as billed
     reasoning_tokens: int
     model: str
+    usage_reported: bool = True
 
 
 def load_env(path: Path = Path(".env")):
@@ -103,4 +104,5 @@ class GatewayClient:
             output_tokens=usage.completion_tokens if usage else max_output_tokens,
             reasoning_tokens=(getattr(details, "reasoning_tokens", 0) or 0) if details else 0,
             model=response.model or self.model,
+            usage_reported=usage is not None,
         )

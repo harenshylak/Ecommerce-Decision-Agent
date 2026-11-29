@@ -21,3 +21,6 @@ AGENTS.md
 /docs/*
 !/docs/current-architecture-and-next-steps.md
 !/docs/approval-execution.md
+!/docs/evaluation-evidence.md
+!/docs/grounding-rubric.md
+!/docs/grounding-scores.csv

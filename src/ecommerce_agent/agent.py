@@ -391,6 +391,7 @@ class Team:
             raise SubmissionRejected(f"forecast these SKUs before acting on them: {unforecast}")
         check = self.tools.validate(actions)  # Mandatory; charged like any validation.
         self.c.charge(tool_calls=1)
+        self.c.trace({"kind": "tool", "tool": check["tool"], "response": check})
         self.evidence.append(check["tool_call_id"])
         if not check["result"]["feasible"]:
             raise SubmissionRejected(
@@ -645,6 +646,7 @@ class Conversation:
                 "message": reply.message,
                 "finish_reason": reply.finish_reason,
                 "model": reply.model,
+                "usage_reported": reply.usage_reported,
                 "usage": {
                     "input_tokens": reply.input_tokens,
                     "output_tokens": reply.output_tokens,

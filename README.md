@@ -48,6 +48,10 @@ make budget
 
 Initial installation needs internet access. Run these commands as your normal user, rather than root, because PostgreSQL refuses to run as root.
 
+For the matched comparison of the fixed workflow, single agent, and agent team, see
+[the evaluation commands and evidence format](docs/evaluation-evidence.md). Use the
+[grounding rubric](docs/grounding-rubric.md) to review their explanations against the exported evidence.
+
 ## 2. Prepare the historical data
 
 The official M5 files stay outside Git. Obtain them through the [M5 Forecasting Accuracy data page](https://www.kaggle.com/competitions/m5-forecasting-accuracy/data), following its access process, and place these files in `data/raw/`:
