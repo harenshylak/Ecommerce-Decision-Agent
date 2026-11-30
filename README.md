@@ -95,7 +95,21 @@ make api
 
 Local setup starts PostgreSQL at `127.0.0.1:54329`, applies migrations and creates separate API, agent, executor and simulator credentials. It also creates local merchant, approver and viewer sessions. Existing store state is preserved. Generated credentials and sessions are private files in ignored `var/runtime/`; never commit or share them. Each teammate should generate their own.
 
-The API runs at `http://127.0.0.1:8000`. Open `/docs` for its routes, `/health` for process health and `/ready` for database readiness. Protected routes require a local bearer session and store membership. There is no merchant web interface yet.
+The API runs at `http://127.0.0.1:8000`. Open `/docs` for its routes, `/health` for process health and `/ready` for database readiness. Protected routes require a local bearer session and store membership.
+
+### Live merchant demo
+
+After `make bootstrap` and `make data`, run `make demo-ui` and open
+[the local dashboard](http://127.0.0.1:8001). It creates a dedicated sandbox with low inventory,
+publishes live monitor alerts, and queues the first investigation. Use **Run investigation** to see
+the fixed workflow’s recommendation and tool evidence. Approve the exact bundle, execute it, and
+advance the simulated day to see the resulting store state. You can also reject a proposal or use
+**Reset demo** to create a fresh sandbox.
+
+The demo binds to loopback, uses no model gateway, and needs no separate API or worker processes.
+The browser does not receive runtime credentials. Reset and normal shutdown remove the demo’s
+temporary database. Use the regular API and hosted identity infrastructure for any future remote
+merchant deployment.
 
 `make approval-demo` creates a separate development database. It proposes a rules-based order, uses the real approval route, executes the approved bundle once and advances the simulator through saved checkpoints. The report is `var/approval-demo/latest-report.json`. It pauses execution at the end.
 

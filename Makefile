@@ -77,3 +77,7 @@ db-up:
 
 db-down:
 	docker compose --env-file .env -f infra/compose.yaml down
+
+.PHONY: demo-ui
+demo-ui:
+	$(PYTHON) -m ecommerce_agent.demo_ui
