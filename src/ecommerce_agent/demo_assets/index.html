@@ -1,0 +1,86 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#172b26">
+  <title>Merchant sandbox | Ecommerce Decision Agent</title>
+  <link rel="stylesheet" href="/assets/dashboard.css">
+  <script src="/assets/dashboard.js" defer></script>
+</head>
+<body>
+  <a class="skip" href="#main">Skip to dashboard</a>
+  <aside class="rail">
+    <a class="brand" href="#main">
+      <span class="brand-icon" aria-hidden="true"><i></i><i></i><i></i><i></i></span>
+      <span>Decision Agent<small>Ecommerce sandbox</small></span>
+    </a>
+    <nav aria-label="Dashboard">
+      <a href="#main" aria-current="location">Store overview</a>
+      <a href="#alerts">Risk signals</a>
+      <a href="#review">Merchant review</a>
+      <a href="#inventory">Inventory</a>
+    </nav>
+    <div class="rail-foot">
+      <span class="status-dot"></span>
+      <span>Local demo<small>Simulated store</small></span>
+    </div>
+  </aside>
+
+  <main id="main" tabindex="-1">
+    <header class="top">
+      <div><span class="eyebrow">Merchant workspace</span><h1>Store overview</h1></div>
+      <button id="reset" class="button secondary" type="button" disabled>Reset demo</button>
+    </header>
+
+    <section class="hero" aria-labelledby="hero-title">
+      <div>
+        <p class="eyebrow">Fixed workflow</p>
+        <h2 id="hero-title">Warehouse 01</h2>
+        <p id="hero-meta">Loading the simulated store…</p>
+      </div>
+      <div class="calendar">
+        <div><strong id="day">Day —</strong><span id="day-total"></span></div>
+        <div class="track" id="track" role="progressbar" aria-label="Episode progress" aria-valuemin="0" aria-valuemax="28" aria-valuenow="0"><span id="progress"></span></div>
+        <p id="review-days"></p>
+      </div>
+    </section>
+
+    <dl class="metrics" aria-label="Store metrics">
+      <div><dt>Cash available</dt><dd id="cash">—</dd></div>
+      <div><dt>Units on hand</dt><dd id="stock">—</dd></div>
+      <div><dt>Open risk signals</dt><dd id="alert-count">—</dd></div>
+      <div><dt>Inbound orders</dt><dd id="order-count">—</dd></div>
+    </dl>
+
+    <div id="message" role="status" aria-live="polite" hidden></div>
+
+    <div class="workspace">
+      <section class="panel" id="alerts" aria-labelledby="alert-title">
+        <div class="panel-heading"><div><h2 id="alert-title">Risk signals</h2><p>Current alerts from the store monitor</p></div></div>
+        <div id="alerts-content" class="panel-body"><p>Loading alerts…</p></div>
+      </section>
+
+      <section class="panel review" id="review" aria-labelledby="review-title">
+        <div class="panel-heading">
+          <div><h2 id="review-title">Merchant review</h2><p id="review-day">Loading review…</p></div>
+          <span class="badge neutral" id="review-state">Loading</span>
+        </div>
+        <div id="review-content" class="panel-body"></div>
+        <div class="review-controls">
+          <div id="actions"></div>
+          <button id="advance" class="button secondary" type="button" disabled>Advance one day</button>
+        </div>
+      </section>
+    </div>
+
+    <section class="panel inventory" id="inventory" aria-labelledby="inventory-title">
+      <div class="panel-heading"><div><h2 id="inventory-title">Inventory</h2><p id="inventory-meta">Stock, prices, and supplier lead times</p></div></div>
+      <div class="table-scroll"><table>
+        <thead><tr><th scope="col">Product</th><th scope="col">On hand</th><th scope="col">Price</th><th scope="col">Inbound units</th><th scope="col">Lead time</th></tr></thead>
+        <tbody id="inventory-content"><tr><td colspan="5">Loading inventory…</td></tr></tbody>
+      </table></div>
+    </section>
+  </main>
+</body>
+</html>
