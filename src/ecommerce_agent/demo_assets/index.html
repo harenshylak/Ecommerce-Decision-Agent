@@ -30,12 +30,21 @@
   <main id="main" tabindex="-1">
     <header class="top">
       <div><span class="eyebrow">Merchant workspace</span><h1>Store overview</h1></div>
-      <button id="reset" class="button secondary" type="button" disabled>Reset demo</button>
+      <div class="top-actions">
+        <label class="arm-picker" for="arm">Decision arm
+          <select id="arm" disabled>
+            <option value="fixed">Fixed workflow</option>
+            <option value="single_agent">Single agent</option>
+            <option value="multi_agent">Agent team</option>
+          </select>
+        </label>
+        <button id="reset" class="button secondary" type="button" disabled>Reset demo</button>
+      </div>
     </header>
 
     <section class="hero" aria-labelledby="hero-title">
       <div>
-        <p class="eyebrow">Fixed workflow</p>
+        <p class="eyebrow" id="arm-label">Fixed workflow</p>
         <h2 id="hero-title">Warehouse 01</h2>
         <p id="hero-meta">Loading the simulated store…</p>
       </div>

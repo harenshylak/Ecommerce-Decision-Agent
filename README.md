@@ -14,17 +14,18 @@ Implemented:
 - A fixed decision algorithm and a separate rules control for development checks.
 - A FastAPI backend with authenticated local users and store-scoped permissions.
 - Exact-plan approvals, transactional execution, duplicate protection and restart recovery.
+- Automatic monitoring, durable alerts and scheduled investigations.
+- The fixed controller's complete persisted application workflow.
+- A single AI agent and a supervisor-led agent team (inventory and pricing specialists) over the course model gateway, with shared budgets and crash-safe resume.
+- A local merchant dashboard where the decision arm can be switched between the three arms.
 - Tests, linting and a GitHub Actions workflow.
 
 Still to build:
 
-- Automatic monitoring, durable alerts and scheduled investigations.
-- The fixed controller's complete persisted application workflow.
-- The single AI agent and the required coordinated agent team.
-- The merchant interface, hosted authentication and deployment.
+- Hosted merchant interface, authentication and deployment.
 - The final matched comparison and analysis.
 
-No live language-model calls have been made. The forecasts run locally. The approval demo uses a script acting as the merchant, and the current numerical comparison is a development harness rather than the final experiment. The project does not place real supplier orders or make payments.
+The single agent and the agent team call the model through the course Portkey gateway (`PORTKEY_API_KEY` in `.env`); small live pilots have been run, but not the final experiment. The forecasts run locally. The approval demo uses a script acting as the merchant, and the current numerical comparison is a development harness rather than the final experiment. The project does not place real supplier orders or make payments.
 
 ## 1. Clone and install
 
@@ -102,11 +103,14 @@ The API runs at `http://127.0.0.1:8000`. Open `/docs` for its routes, `/health` 
 After `make bootstrap` and `make data`, run `make demo-ui` and open
 [the local dashboard](http://127.0.0.1:8001). It creates a dedicated sandbox with low inventory,
 publishes live monitor alerts, and queues the first investigation. Use **Run investigation** to see
-the fixed workflow’s recommendation and tool evidence. Approve the exact bundle, execute it, and
+the selected arm’s recommendation, tool evidence and, for the agent arms, each agent step and its
+model and token usage. Use **Decision arm** to switch between the fixed workflow, the single agent
+and the agent team; switching starts a fresh sandbox. The agent arms need `PORTKEY_API_KEY` in
+`.env` and take up to a minute per review. Approve the exact bundle, execute it, and
 advance the simulated day to see the resulting store state. You can also reject a proposal or use
 **Reset demo** to create a fresh sandbox.
 
-The demo binds to loopback, uses no model gateway, and needs no separate API or worker processes.
+The demo binds to loopback and needs no separate API or worker processes; only the agent arms use the model gateway.
 The browser does not receive runtime credentials. Reset and normal shutdown remove the demo’s
 temporary database. Use the regular API and hosted identity infrastructure for any future remote
 merchant deployment.
