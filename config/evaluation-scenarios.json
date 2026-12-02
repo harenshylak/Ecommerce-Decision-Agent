@@ -1,0 +1,336 @@
+{
+  "schema_version": "1.0.0",
+  "master_seed": 20261203,
+  "per_family": 10,
+  "grid": {
+    "onset_day": [
+      3,
+      4,
+      5,
+      6,
+      7,
+      8
+    ],
+    "duration_days": [
+      3,
+      4,
+      5,
+      6,
+      7
+    ],
+    "demand_multiplier": [
+      1.5,
+      2.0,
+      2.5,
+      3.0
+    ],
+    "delay_days": [
+      2,
+      3,
+      4,
+      5
+    ]
+  },
+  "scenarios": [
+    {
+      "scenario_id": "eval-normal-001",
+      "family": "normal",
+      "seed": 16850966,
+      "replicate": 0,
+      "onset_day": 4,
+      "duration_days": 5,
+      "demand_multiplier": 2.0,
+      "delay_days": 3
+    },
+    {
+      "scenario_id": "eval-normal-002",
+      "family": "normal",
+      "seed": 6001331,
+      "replicate": 0,
+      "onset_day": 4,
+      "duration_days": 5,
+      "demand_multiplier": 2.0,
+      "delay_days": 3
+    },
+    {
+      "scenario_id": "eval-normal-003",
+      "family": "normal",
+      "seed": 23469193,
+      "replicate": 0,
+      "onset_day": 4,
+      "duration_days": 5,
+      "demand_multiplier": 2.0,
+      "delay_days": 3
+    },
+    {
+      "scenario_id": "eval-normal-004",
+      "family": "normal",
+      "seed": 41646092,
+      "replicate": 0,
+      "onset_day": 4,
+      "duration_days": 5,
+      "demand_multiplier": 2.0,
+      "delay_days": 3
+    },
+    {
+      "scenario_id": "eval-normal-005",
+      "family": "normal",
+      "seed": 36377276,
+      "replicate": 0,
+      "onset_day": 4,
+      "duration_days": 5,
+      "demand_multiplier": 2.0,
+      "delay_days": 3
+    },
+    {
+      "scenario_id": "eval-normal-006",
+      "family": "normal",
+      "seed": 41517402,
+      "replicate": 0,
+      "onset_day": 4,
+      "duration_days": 5,
+      "demand_multiplier": 2.0,
+      "delay_days": 3
+    },
+    {
+      "scenario_id": "eval-normal-007",
+      "family": "normal",
+      "seed": 11487834,
+      "replicate": 0,
+      "onset_day": 4,
+      "duration_days": 5,
+      "demand_multiplier": 2.0,
+      "delay_days": 3
+    },
+    {
+      "scenario_id": "eval-normal-008",
+      "family": "normal",
+      "seed": 72943172,
+      "replicate": 0,
+      "onset_day": 4,
+      "duration_days": 5,
+      "demand_multiplier": 2.0,
+      "delay_days": 3
+    },
+    {
+      "scenario_id": "eval-normal-009",
+      "family": "normal",
+      "seed": 48810573,
+      "replicate": 0,
+      "onset_day": 4,
+      "duration_days": 5,
+      "demand_multiplier": 2.0,
+      "delay_days": 3
+    },
+    {
+      "scenario_id": "eval-normal-010",
+      "family": "normal",
+      "seed": 17539792,
+      "replicate": 0,
+      "onset_day": 4,
+      "duration_days": 5,
+      "demand_multiplier": 2.0,
+      "delay_days": 3
+    },
+    {
+      "scenario_id": "eval-demand_surge-001",
+      "family": "demand_surge",
+      "seed": 12543288,
+      "replicate": 0,
+      "onset_day": 8,
+      "duration_days": 7,
+      "demand_multiplier": 3.0,
+      "delay_days": 3
+    },
+    {
+      "scenario_id": "eval-demand_surge-002",
+      "family": "demand_surge",
+      "seed": 59199401,
+      "replicate": 0,
+      "onset_day": 8,
+      "duration_days": 4,
+      "demand_multiplier": 3.0,
+      "delay_days": 3
+    },
+    {
+      "scenario_id": "eval-demand_surge-003",
+      "family": "demand_surge",
+      "seed": 41210394,
+      "replicate": 0,
+      "onset_day": 4,
+      "duration_days": 7,
+      "demand_multiplier": 2.5,
+      "delay_days": 3
+    },
+    {
+      "scenario_id": "eval-demand_surge-004",
+      "family": "demand_surge",
+      "seed": 75448860,
+      "replicate": 0,
+      "onset_day": 6,
+      "duration_days": 7,
+      "demand_multiplier": 2.0,
+      "delay_days": 3
+    },
+    {
+      "scenario_id": "eval-demand_surge-005",
+      "family": "demand_surge",
+      "seed": 86068601,
+      "replicate": 0,
+      "onset_day": 6,
+      "duration_days": 3,
+      "demand_multiplier": 3.0,
+      "delay_days": 3
+    },
+    {
+      "scenario_id": "eval-demand_surge-006",
+      "family": "demand_surge",
+      "seed": 69455596,
+      "replicate": 0,
+      "onset_day": 6,
+      "duration_days": 3,
+      "demand_multiplier": 3.0,
+      "delay_days": 3
+    },
+    {
+      "scenario_id": "eval-demand_surge-007",
+      "family": "demand_surge",
+      "seed": 248926,
+      "replicate": 0,
+      "onset_day": 7,
+      "duration_days": 6,
+      "demand_multiplier": 2.0,
+      "delay_days": 3
+    },
+    {
+      "scenario_id": "eval-demand_surge-008",
+      "family": "demand_surge",
+      "seed": 39993809,
+      "replicate": 0,
+      "onset_day": 5,
+      "duration_days": 7,
+      "demand_multiplier": 2.5,
+      "delay_days": 3
+    },
+    {
+      "scenario_id": "eval-demand_surge-009",
+      "family": "demand_surge",
+      "seed": 36994521,
+      "replicate": 0,
+      "onset_day": 5,
+      "duration_days": 5,
+      "demand_multiplier": 3.0,
+      "delay_days": 3
+    },
+    {
+      "scenario_id": "eval-demand_surge-010",
+      "family": "demand_surge",
+      "seed": 9326916,
+      "replicate": 0,
+      "onset_day": 3,
+      "duration_days": 6,
+      "demand_multiplier": 2.0,
+      "delay_days": 3
+    },
+    {
+      "scenario_id": "eval-supplier_delay-001",
+      "family": "supplier_delay",
+      "seed": 14745143,
+      "replicate": 0,
+      "onset_day": 8,
+      "duration_days": 5,
+      "demand_multiplier": 2.0,
+      "delay_days": 4
+    },
+    {
+      "scenario_id": "eval-supplier_delay-002",
+      "family": "supplier_delay",
+      "seed": 12407564,
+      "replicate": 0,
+      "onset_day": 7,
+      "duration_days": 5,
+      "demand_multiplier": 2.0,
+      "delay_days": 4
+    },
+    {
+      "scenario_id": "eval-supplier_delay-003",
+      "family": "supplier_delay",
+      "seed": 21612321,
+      "replicate": 0,
+      "onset_day": 5,
+      "duration_days": 5,
+      "demand_multiplier": 2.0,
+      "delay_days": 4
+    },
+    {
+      "scenario_id": "eval-supplier_delay-004",
+      "family": "supplier_delay",
+      "seed": 80171307,
+      "replicate": 0,
+      "onset_day": 6,
+      "duration_days": 5,
+      "demand_multiplier": 2.0,
+      "delay_days": 2
+    },
+    {
+      "scenario_id": "eval-supplier_delay-005",
+      "family": "supplier_delay",
+      "seed": 10156682,
+      "replicate": 0,
+      "onset_day": 7,
+      "duration_days": 5,
+      "demand_multiplier": 2.0,
+      "delay_days": 2
+    },
+    {
+      "scenario_id": "eval-supplier_delay-006",
+      "family": "supplier_delay",
+      "seed": 65406091,
+      "replicate": 0,
+      "onset_day": 6,
+      "duration_days": 5,
+      "demand_multiplier": 2.0,
+      "delay_days": 2
+    },
+    {
+      "scenario_id": "eval-supplier_delay-007",
+      "family": "supplier_delay",
+      "seed": 11053468,
+      "replicate": 0,
+      "onset_day": 8,
+      "duration_days": 5,
+      "demand_multiplier": 2.0,
+      "delay_days": 2
+    },
+    {
+      "scenario_id": "eval-supplier_delay-008",
+      "family": "supplier_delay",
+      "seed": 29527433,
+      "replicate": 0,
+      "onset_day": 7,
+      "duration_days": 5,
+      "demand_multiplier": 2.0,
+      "delay_days": 5
+    },
+    {
+      "scenario_id": "eval-supplier_delay-009",
+      "family": "supplier_delay",
+      "seed": 66204866,
+      "replicate": 0,
+      "onset_day": 4,
+      "duration_days": 5,
+      "demand_multiplier": 2.0,
+      "delay_days": 3
+    },
+    {
+      "scenario_id": "eval-supplier_delay-010",
+      "family": "supplier_delay",
+      "seed": 55199113,
+      "replicate": 0,
+      "onset_day": 6,
+      "duration_days": 5,
+      "demand_multiplier": 2.0,
+      "delay_days": 3
+    }
+  ]
+}
