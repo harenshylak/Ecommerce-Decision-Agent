@@ -1,6 +1,11 @@
-"""Loopback-only merchant demo over an isolated, fixed-controller sandbox."""
+"""Loopback-only merchant demo over an isolated sandbox.
+
+The merchant picks the decision arm (fixed workflow, single agent, or agent team) for each
+sandbox. The agent arms call the course gateway and need PORTKEY_API_KEY in `.env`."""
 
 import argparse
+import json
+import os
 from collections.abc import Callable
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -11,13 +16,15 @@ import psycopg
 from fastapi import APIRouter, Depends, FastAPI, Header, Request
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from ecommerce_agent.api import AdvanceRequest, DecisionRequest
 from ecommerce_agent.config import load_config
-from ecommerce_agent.controllers import fixed_controller
+from ecommerce_agent.controllers import controller_registry
 from ecommerce_agent.episode import EpisodeRunner
 from ecommerce_agent.forecasting import load_history
+from ecommerce_agent.llm import GatewayClient, ModelError, load_env
 from ecommerce_agent.monitoring import Monitor
 from ecommerce_agent.persistence import ServiceError
 from ecommerce_agent.scheduling import InvestigationWorker, Scheduler
@@ -25,9 +32,19 @@ from ecommerce_agent.simulation import Scenario, initialize_store
 from ecommerce_agent.workers import Worker
 
 ASSETS = Path(__file__).with_name("demo_assets")
+ARMS = ("fixed", "single_agent", "multi_agent")
+AGENT_RECORDS = ("agent_tool", "agent_prefetch", "tool")
 
 
-def demo_runner(data_dir: Path) -> EpisodeRunner:
+class ResetRequest(BaseModel):
+    arm: str | None = None
+
+
+def gateway_ready() -> bool:
+    return bool(os.environ.get("PORTKEY_API_KEY"))
+
+
+def demo_runner(data_dir: Path, arm: str = "fixed") -> EpisodeRunner:
     config = load_config()
     config = config.model_copy(
         update={
@@ -42,8 +59,8 @@ def demo_runner(data_dir: Path) -> EpisodeRunner:
         initial,
         history,
         config,
-        {"fixed": fixed_controller(history)},
-        "fixed",
+        controller_registry(history, client_factory=GatewayClient),
+        arm,
         runtime_dir=Path("var/runtime/merchant-demo"),
     )
 
@@ -51,6 +68,7 @@ def demo_runner(data_dir: Path) -> EpisodeRunner:
 class MerchantDemo:
     def __init__(self, runner: EpisodeRunner):
         self.runner = runner
+        self.arm = runner.controller
         self.tenant = runner.tenant
         self.run_id = None
         self.complete = False
@@ -78,11 +96,19 @@ class MerchantDemo:
                 key: investigation[key]
                 for key in ("run_id", "review_day", "state", "outcome", "last_error")
             }
-            review["tools"] = [
-                record["data"]["response"]
-                for record in investigation["records"]
-                if record["data"].get("kind") == "tool"
+            records = sorted(investigation["records"], key=lambda r: r["sequence"])
+            data = [r["data"] for r in records if r["data"].get("kind") in AGENT_RECORDS]
+            review["tools"] = [d["response"] for d in data if d.get("response")]
+            review["steps"] = [
+                {
+                    "conv": d.get("conv", "main"),
+                    "name": d.get("name") or d.get("tool"),
+                    "error": _error_of(d),
+                }
+                for d in data
+                if d.get("kind") != "tool"
             ]
+            review["usage"] = investigation.get("usage") or {}
             if investigation["proposals"]:
                 ref = investigation["proposals"][0]
                 proposal = r.api.get_proposal(r.token, self.tenant, ref["proposal_id"])
@@ -91,13 +117,22 @@ class MerchantDemo:
             "review": review,
             "proposal": proposal,
             "complete": self.complete,
+            "arm": self.arm,
+            "arms": {arm: arm == "fixed" or gateway_ready() for arm in ARMS},
             "review_days": r.config.simulation.review_days,
             "total_days": r.config.simulation.episode_days + r.config.simulation.continuation_days,
         }
 
     def run_review(self):
         r = self.runner
-        InvestigationWorker(r.services["agent_0"], self.tenant, r.controllers).run_once()
+        try:
+            InvestigationWorker(r.services["agent_0"], self.tenant, r.controllers).run_once()
+        except ModelError as error:
+            raise ServiceError(
+                "model_unavailable",
+                f"The model gateway failed ({error}). The review is queued; try again.",
+                502,
+            ) from error
 
     def decide(self, proposal_id: UUID, body: DecisionRequest, approve: bool):
         r = self.runner
@@ -134,12 +169,28 @@ class MerchantDemo:
             self.observe()
 
 
-def create_demo_app(factory: Callable[[], EpisodeRunner]) -> FastAPI:
+def _error_of(record):
+    content = record.get("content")
+    if not isinstance(content, str) or '"error"' not in content:
+        return None
+    try:
+        return json.loads(content).get("error")
+    except (ValueError, AttributeError):
+        return None
+
+
+def create_demo_app(factory: Callable[..., EpisodeRunner]) -> FastAPI:
     lock = Lock()
     current: MerchantDemo
 
-    def new_store():
-        demo = MerchantDemo(factory())
+    def new_store(arm="fixed"):
+        if arm not in ARMS:
+            raise ServiceError("unknown_arm", "Unknown decision arm.", 404)
+        if arm != "fixed" and not gateway_ready():
+            raise ServiceError(
+                "gateway_unavailable", "Set PORTKEY_API_KEY in .env to run the agent arms.", 503
+            )
+        demo = MerchantDemo(factory(arm))
         try:
             demo.open()
         except Exception:
@@ -212,11 +263,11 @@ def create_demo_app(factory: Callable[[], EpisodeRunner]) -> FastAPI:
         return respond(lambda: current.advance(body))
 
     @actions.post("/reset")
-    def reset():
+    def reset(body: ResetRequest | None = None):
         nonlocal current
         with lock:
             previous = current
-            current = new_store()
+            current = new_store((body and body.arm) or previous.arm)
             previous.runner.teardown()
             return current.state()
 
@@ -233,8 +284,11 @@ def main():
     args = parser.parse_args()
     if not (args.data_dir / "manifest.json").is_file():
         parser.error("prepared M5 data is missing. Run make data first.")
+    load_env()
     uvicorn.run(
-        create_demo_app(lambda: demo_runner(args.data_dir)), host="127.0.0.1", port=args.port
+        create_demo_app(lambda arm="fixed": demo_runner(args.data_dir, arm)),
+        host="127.0.0.1",
+        port=args.port,
     )
 
 

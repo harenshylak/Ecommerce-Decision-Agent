@@ -18,7 +18,29 @@ const states = {
 const tools = {
   get_store_snapshot: "Store snapshot", forecast_demand: "Demand forecast",
   compare_plans: "Plan comparison", validate_plan: "Policy validation",
+  get_sales_history: "Sales history", get_supplier_status: "Supplier status",
+  ask_inventory_specialist: "Ask inventory specialist", ask_pricing_specialist: "Ask pricing specialist",
+  submit_recommendation: "Submit recommendation", submit_decision: "Submit decision",
 };
+const arms = {
+  fixed: {
+    label: "Fixed workflow",
+    plan: "The fixed workflow will check the store snapshot, forecast demand, compare plans, and validate its recommendation.",
+    running: "Running the fixed workflow…",
+  },
+  single_agent: {
+    label: "Single agent",
+    plan: "One language-model agent will choose its own tools (forecasts, sales history, supplier status, plan comparison), validate a plan, and submit a decision. It shares a budget of 6 model calls and 12 tool calls.",
+    running: "The single agent is investigating through the model gateway. This can take up to a minute…",
+  },
+  multi_agent: {
+    label: "Agent team",
+    plan: "A supervisor agent will consult an inventory specialist and a pricing specialist, reconcile their recommendations into one validated plan, and submit a decision. The whole team shares one budget.",
+    running: "The agent team is investigating through the model gateway. This can take up to a minute…",
+  },
+};
+const roles = { main: "Agent", inventory: "Inventory specialist", pricing: "Pricing specialist" };
+const integer = new Intl.NumberFormat("en-US");
 const priority = { high: 0, medium: 1, low: 2 };
 let state;
 let busy = false;
@@ -156,13 +178,24 @@ function renderReview() {
     return;
   }
   if (["QUEUED", "LEASED"].includes(review.state)) {
-    host.append(el("p", "The fixed workflow will check the store snapshot, forecast demand, compare plans, and validate its recommendation."));
+    host.append(el("p", arms[state.arm].plan));
     return;
   }
   const outcome = el("div", undefined, "outcome-box");
   outcome.append(el("h3", "Recommendation"));
   outcome.append(el("p", review.outcome?.explanation ?? "The review ended without a completed recommendation."));
   if (review.last_error) outcome.append(el("p", `Review status: ${review.last_error}`));
+  const usage = review.usage ?? {};
+  if (usage.model_calls) {
+    const parts = [
+      `${usage.model_calls} model ${usage.model_calls === 1 ? "call" : "calls"}`,
+      `${integer.format(usage.tool_calls ?? 0)} tool calls`,
+      `${integer.format(usage.input_tokens ?? 0)} input tokens`,
+      `${integer.format(usage.output_tokens ?? 0)} output tokens`,
+    ];
+    if (usage.delegations) parts.push(`${usage.delegations} specialist ${usage.delegations === 1 ? "consultation" : "consultations"}`);
+    outcome.append(el("p", parts.join(" · "), "muted"));
+  }
   host.append(outcome);
 
   if (proposal?.execution) {
@@ -192,6 +225,20 @@ function renderReview() {
     details.append(el("summary", "Exact actions"), actions);
     host.append(details);
   }
+  if (review.steps?.length) {
+    const activity = el("details");
+    activity.append(el("summary", `Agent activity (${review.steps.length} steps)`));
+    const steps = el("ol", undefined, "agent-steps");
+    for (const step of review.steps) {
+      const role = state.arm === "multi_agent" && step.conv === "main" ? "Supervisor" : roles[step.conv.split(":")[0]] ?? step.conv;
+      const item = el("li");
+      item.append(el("strong", role), document.createTextNode(` · ${tools[step.name] ?? step.name}`));
+      if (step.error) item.append(el("small", `Rejected: ${step.error}`, "step-error"));
+      steps.append(item);
+    }
+    activity.append(steps);
+    host.append(activity);
+  }
   if (review.tools.length) {
     const evidence = el("details");
     evidence.append(el("summary", `Recorded tool evidence (${review.tools.length})`));
@@ -211,6 +258,9 @@ function renderControls() {
   const { review, proposal, snapshot } = state;
   const status = proposal?.status;
   $("reset").disabled = busy;
+  $("arm").disabled = busy;
+  $("arm").value = state.arm;
+  for (const option of $("arm").options) option.disabled = !state.arms?.[option.value];
   $("advance").disabled = busy || state.complete || !state.execution_enabled
     || ["QUEUED", "LEASED"].includes(review?.state) || ["PENDING", "APPROVED"].includes(status);
   $("advance").textContent = state.complete ? "Episode complete" : "Advance one day";
@@ -226,7 +276,7 @@ function renderControls() {
     buttons.append(node);
   }
   if (review?.state === "QUEUED") {
-    button("Run investigation", "primary", () => act("review", undefined, "Running the fixed workflow…", "Investigation finished."));
+    button("Run investigation", "primary", () => act("review", undefined, arms[state.arm].running, "Investigation finished."));
   }
   if (status === "PENDING") {
     for (const [decision, label, style, text] of [
@@ -264,6 +314,7 @@ function renderInventory() {
 
 function render() {
   const snapshot = state.snapshot;
+  $("arm-label").textContent = arms[state.arm].label;
   $("hero-meta").textContent = state.complete ? "The simulated episode is complete." : "Simulated inventory and pricing";
   const day = Math.min(snapshot.day, state.total_days);
   $("day").textContent = `Day ${day}`;
@@ -285,6 +336,15 @@ function render() {
 $("reset").addEventListener("click", () => {
   if (window.confirm("Reset the demo store to day 1? This will clear this demo’s decisions and receipts.")) {
     act("reset", undefined, "Preparing a fresh demo store…", "Demo reset to day 1.");
+  }
+});
+$("arm").addEventListener("change", (event) => {
+  const arm = event.target.value;
+  if (arm === state.arm) return;
+  if (window.confirm(`Switch to the ${arms[arm].label.toLowerCase()}? This starts a fresh demo store at day 1.`)) {
+    act("reset", { arm }, "Preparing a fresh demo store…", `Switched to the ${arms[arm].label.toLowerCase()}.`);
+  } else {
+    event.target.value = state.arm;
   }
 });
 function markNavigation() {

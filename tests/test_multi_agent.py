@@ -213,4 +213,4 @@ def test_team_output_cap_is_recorded_on_every_conversation(env):
     }
     assert starts["main"]["max_output_tokens"] == 5000
     assert starts["main"]["max_model_calls"] == 6 and starts["main"]["max_input_tokens"] == 18000
-    assert starts["inventory"]["output_per_call"] == 1000
+    assert starts["inventory"]["output_per_call"] == 1600

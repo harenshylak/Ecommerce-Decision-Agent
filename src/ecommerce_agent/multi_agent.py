@@ -37,7 +37,11 @@ TEAM_VERSION = "multi-agent-0.1.0"
 SPECIALIST_CALLS = 2  # Model calls per consultation: usually forecast, then recommend.
 SUPERVISOR_INPUT_RESERVE = 1500  # Room for the specialist's answer in the supervisor's context.
 SUPERVISOR_OUTPUT_RESERVE = 1000  # Output kept for the supervisor's own final decision.
-SPECIALIST_OUTPUT_PER_CALL = 1000
+# Decision (demo check, 2026-12-02): raised from 1,000 to 1,600. With many low-stock SKUs the
+# inventory specialist hit the per-call limit while still reasoning (finish_reason=length) on both
+# of its calls, so the team escalated. The team's 5,000 output cap still bounds every call.
+# Disclose this in the report alongside the team output cap.
+SPECIALIST_OUTPUT_PER_CALL = 1600
 # Decision (pilot, 2026-11-25): the team gets a larger output-token cap than the single agent
 # (5,000 vs 3,000, reasoning included) because three reasoning roles exhausted 3,000 in ~40% of
 # reviews. All other caps are shared with the single agent. Disclose this in the report.
