@@ -1,6 +1,6 @@
-# What we have built so far (Steps 1–4)
+# What we have built so far (Steps 1–5 and the demo dashboard)
 
-*Written 2026-11-25. Demo: Dec 3. Report: Dec 10.*
+*Written 2026-11-25, updated 2026-12-02. Demo: Dec 3. Report: Dec 10.*
 
 This explains, in plain words and with real examples from our runs, what the project does and
 what each finished step added. Numbers come from the actual development runs on M5 data.
@@ -20,7 +20,7 @@ decision makers on exactly the same situations:
 |---|---|---|
 | **Fixed workflow** | A fixed recipe: forecast → compare plans → validate → propose | Done (Step 3) |
 | **Single agent** | One AI model (gpt-5-nano via Portkey) choosing its own tool steps | Done (Step 4) |
-| **Multi-agent team** | A supervisor plus inventory and pricing specialists | Next (Step 5) |
+| **Multi-agent team** | A supervisor plus inventory and pricing specialists | Done (Step 5) |
 
 The question for the report: *does letting an AI adapt its investigation make better business
 decisions than a fixed numerical recipe, and is a team better than a single agent?* "No, it is
@@ -270,7 +270,178 @@ documented caps and freeze them after the pilot; reasoning effort `low`; resume 
 
 ---
 
-## 7. How a review day flows now (all parts together)
+## 7. Step 5 — The agent team (supervisor + specialists)
+
+**Branch:** `phase-3e-multi-agent` · **Plain idea:** instead of one AI doing everything, a
+**supervisor** asks two **specialists** for advice, then makes the single final decision.
+
+### Who does what
+
+| Role | Tools it can use | What it can return |
+|---|---|---|
+| Supervisor | `ask_inventory_specialist`, `ask_pricing_specialist`, `compare_plans`, `validate_plan`, `submit_decision` | The one final decision: proposal, no-op or escalation |
+| Inventory specialist | `forecast_demand`, `get_sales_history`, `get_supplier_status`, `validate_plan` | A recommendation of **purchase orders only** |
+| Pricing specialist | `forecast_demand`, `get_sales_history`, `validate_plan` | A recommendation of **price changes only** |
+
+- The supervisor reads the alerts, asks the specialist(s) it needs a focused question about
+  specific SKUs, then combines their advice into one bundle that fits the shared cash.
+- A specialist starts with a **briefing**: forecasts for the SKUs it was asked about are fetched
+  for it up front (a normal, charged tool call). If the other specialist already forecast a SKU,
+  the forecast is reused rather than recomputed.
+- Specialists **cannot** submit decisions, approve or execute. The system rejects anything
+  outside their role.
+- Each consultation uses **at most 2** of the team's model calls. The system always keeps one call
+  for the supervisor's final decision.
+
+**Example rejection** (from the automated tests): the pricing specialist tries to recommend a
+purchase order and is told:
+
+```
+→ {"error": "the pricing specialist may only recommend set_price"}
+```
+
+### One shared budget
+
+The whole team shares the single agent's caps (6 model calls, 18,000 input tokens, 12 tool calls,
+90 s), with **two exceptions**:
+
+| Cap | Single agent | Team |
+|---|---|---|
+| Output tokens (incl. reasoning), whole review | 3,000 | **5,000** |
+| Output tokens per specialist call | — | **1,600** (was 1,000; raised 2026-12-02, see Section 9) |
+
+- **Why 5,000:** with the 3,000 cap, three reasoning roles used it up and the team escalated in
+  about 40 % of pilot reviews (5–9 of 12). **The report must disclose this.**
+- Every model call, tool call, token and consultation counts towards the same budget, and each
+  conversation step is saved. A crash in the middle of a specialist's turn resumes **that**
+  specialist without repeating or refunding anything.
+
+**Your design decisions:** the supervisor delegates (rather than both specialists always running);
+same caps as the single agent; specialists analyse, the supervisor decides; then, after the pilot,
+raise the team output cap to 5,000.
+
+### Pilot results (12 real reviews, team output cap 5,000)
+
+| Scenario | Fixed | Single agent | Team |
+|---|---|---|---|
+| normal | $415.11 / 0.915 | $421.21 / 0.909 | $407.43 / 0.911 |
+| demand_surge | $383.57 / 0.663 | $375.86 / 0.650 | $345.65 / 0.528 |
+| supplier_delay | $355.95 / 0.988 | $360.83 / 0.973 | $275.82 / 0.939 |
+
+*(profit / fill rate)*
+
+- Outcomes: 8 proposals, 2 no-ops, 2 budget escalations.
+- Per review: 4–6 model calls, 12.4k–16.8k input and 2.6k–5.0k output tokens.
+- Cost: about **2.6 US cents** for the team against 1.5 cents for the single agent. Each episode
+  took 83–107 seconds.
+- These are single runs, so they are not evidence that one arm is better. That needs the 270-run
+  evaluation.
+
+---
+
+## 8. Teammates' additions (merged into `main` by Nov 29)
+
+All our branches went into `main` through pull requests #1–#5. Our teammates added two things.
+
+### Evaluation evidence (PR #4)
+
+- **Episode evidence file:** every episode can now export one `evidence.json`. It holds:
+  - each investigation (state, explanation, usage);
+  - the inputs each agent conversation was given;
+  - every tool record, with an evidence ID the explanation can cite;
+  - the proposals, approvals and execution receipts;
+  - an evaluator-only part (scenario, seed, simulator metrics) that is kept out of anything the
+    agents or the explanation scorers see.
+
+  Passwords, keys and connection strings are scrubbed from it.
+- **Development comparison:** `python -m ecommerce_agent.cli compare-episodes` runs matched
+  episodes. "Matched" means the same scenario, the same random draws and the same data for all
+  three arms. The default is normal, demand surge and supplier delay × the three arms = 9
+  episodes. It writes `results.json` and `results.csv`, and can estimate the model cost if given
+  the token prices. `--dry-run` only writes the plan.
+- **Grounding rubric** (`docs/grounding-rubric.md`): how a human scores each explanation from 0 to
+  2 on four points:
+  - numbers match the tools;
+  - claims can be traced to a tool result;
+  - the evidence supports the exact bundle submitted;
+  - uncertainty is stated honestly.
+
+  The score sheet `docs/grounding-scores.csv` has its column headers but no scores yet.
+
+### Local merchant dashboard (PR #5)
+
+`make demo-ui`, then open http://127.0.0.1:8001. It creates a sandbox store where every product
+has about **one day of stock**, so the monitor raises alerts right away (8 on day 1). The merchant
+can:
+
+1. see the store's cash, stock, alerts and inventory;
+2. click **Run investigation**;
+3. read the recommendation, the exact actions and the tool evidence;
+4. **approve** or **reject** the exact bundle;
+5. **execute** it and see the receipt;
+6. **advance one day** and watch the store change.
+
+It uses the real approval, executor and simulator code. The browser never sees any credentials.
+
+---
+
+## 9. Today (2026-12-02) — arm selector and a live demo check
+
+**Branch:** `demo-arm-selector` · **Pull request:** #6 (waiting for review).
+
+### The arm selector
+
+The dashboard was built for the fixed workflow only. It now has a **Decision arm** menu with the
+fixed workflow, the single agent and the agent team.
+
+- Switching arms starts a fresh sandbox store at day 1.
+- The agent arms call the model through Portkey, so they are greyed out if `PORTKEY_API_KEY` is
+  missing.
+- For the agent arms, the review panel also shows:
+  - an **Agent activity** list: who acted (agent, supervisor, inventory or pricing specialist),
+    which tool, and any rejected call with its error;
+  - the usage: model calls, tool calls, input and output tokens, specialist consultations.
+- If the gateway fails, the merchant gets a clear message and the review stays queued.
+
+### What happened in the live check
+
+Real runs on the dashboard store (every product near stockout, 8 alerts):
+
+| Arm | Result | Model calls | Output tokens |
+|---|---|---|---|
+| Fixed | Proposal: 9 price changes + 7 orders ($307.80); approved, executed, advanced to day 2 | 0 | — |
+| Single agent | Proposal: the same 16 actions | 3 | 1.2k |
+| Team, specialist limit 1,000 | **Escalated** | 4 | 3.0k |
+| Team, specialist limit 1,600 (run 1) | Proposal: 8 purchase orders | 4 | 3.5k |
+| Team, specialist limit 1,600 (run 2) | Proposal: 8 purchase orders | 4 | 3.2k |
+
+**Why the team escalated:** the supervisor asked the inventory specialist about 6 SKUs at once.
+Both of the specialist's calls hit the 1,000-token per-call limit while the model was still
+reasoning (`finish_reason: length`), so it returned nothing. By then too little of the 5,000
+output budget was left to consult the pricing specialist. The supervisor correctly escalated:
+
+```
+"Specialist budget constraints prevented forecasting inputs. Several high-risk stockouts with
+ short lead times; cannot validate or reconcile plans. Escalation for human merchant decision
+ required."
+```
+
+**Your decision:** raise the specialist per-call limit to **1,600**. The 5,000 team cap still
+bounds every call, and no other cap changed. **This must be disclosed in the report** along with
+the 5,000 team cap.
+
+**Still worth knowing:** in both successful team runs the pricing specialist got **no** model
+calls, because the inventory specialist used most of the shared output budget. So the team's
+proposals were orders only, with no price changes.
+
+### Also fixed today
+
+The README said no live model calls had been made and listed the agents as not built. Both are
+corrected.
+
+---
+
+## 10. How a review day flows now (all parts together)
 
 ```mermaid
 flowchart LR
@@ -280,10 +451,12 @@ flowchart LR
     WRK --> CTRL{Store's decision maker}
     CTRL --> FIX[Fixed workflow]
     CTRL --> AGT[Single agent<br/>via Portkey]
-    CTRL -.-> TEAM[Multi-agent team<br/>Step 5]
+    CTRL --> TEAM[Agent team<br/>supervisor + 2 specialists]
     FIX --> PROP[Validated proposal]
     AGT --> PROP
-    PROP --> APP[Merchant approves<br/>exact hash]
+    TEAM --> PROP
+    PROP --> UI[Merchant dashboard]
+    UI --> APP[Merchant approves<br/>exact hash]
     APP --> EXE[Executor<br/>applies once]
     EXE --> SIM
 ```
@@ -293,9 +466,9 @@ executor can change the store.
 
 ---
 
-## 8. Testing
+## 11. Testing
 
-- **176 automated tests**, all passing. They use a real PostgreSQL database; the agent tests use a
+- **190 automated tests**, all passing. They use a real PostgreSQL database; the agent tests use a
   scripted fake model, so they are free and repeatable.
 - Highlights:
   - one alert per problem;
@@ -305,32 +478,38 @@ executor can change the store.
   - the full system matches the offline simulator;
   - agent: grounded proposal, rejected-then-corrected submission, budget exhaustion → escalation,
     tool caps, crash mid-call → resume with conservative billing, gateway errors visible.
+  - team: the supervisor delegates and reconciles; specialists stay within their role; one shared
+    budget, escalating when it runs out; a crash inside a specialist resumes that specialist.
+  - dashboard: approval needs the exact hash; the receipt is shown; the agent arms need the
+    gateway key; a scripted single agent's steps and usage appear in the review panel.
 
 ---
 
-## 9. Git
+## 12. Git
 
-All branches are pushed to `harenshylak/Ecommerce-Decision-Agent`:
+Everything up to Step 5, plus our teammates' work, is merged into `main` on
+`harenshylak/Ecommerce-Decision-Agent`:
 
 ```
-981cd53  Step 1  monitor and alerts                    (phase-3a-monitoring)
-c45ed7d  Step 2  scheduled reviews and workers         (phase-3b-scheduling)
-874d0af  Step 3  full persisted episode                (phase-3b-scheduling)
-7c36a2b  Step 4  single adaptive agent                 (phase-3d-single-agent)
+981cd53  Step 1  monitor and alerts                    (phase-3a-monitoring,   PR #1)
+c45ed7d  Step 2  scheduled reviews and workers         (phase-3b-scheduling,   PR #1)
+874d0af  Step 3  full persisted episode                (phase-3b-scheduling,   PR #1)
+7c36a2b  Step 4  single adaptive agent                 (phase-3d-single-agent, PR #2)
+a80f678  Step 5  agent team                            (phase-3e-multi-agent,  PR #3)
+0b71d65  Teammates: episode evidence + comparison      (evaluation-evidence,   PR #4)
+616c75e  Teammates: local merchant dashboard           (merchant-demo-ui,      PR #5)
+a951866  Today: arm selector, specialist limit 1,600   (demo-arm-selector,     PR #6, open)
 ```
-
-The branches build on each other, so one pull request from `phase-3d-single-agent` into `main`
-contains everything.
 
 ---
 
-## 10. What is left
+## 13. What is left
 
 | Step | What | Plain idea |
 |---|---|---|
-| 5 | Multi-agent team | A supervisor asks an inventory specialist and a pricing specialist, then combines one proposal under shared cash; the same total budget as the single agent |
-| 6 | Hosted React app | A merchant screen for the demo: alerts, proposals, approve or reject |
-| 7 | Evaluation | A development comparison, then the frozen 30 scenarios × 3 replicates × 3 arms = 270 episodes |
+| — | Merge PR #6 | A teammate reviews and merges the arm selector before the demo |
+| 6 | Hosted merchant app | The local dashboard covers the demo; hosting it with real sign-in is still to do |
+| 7 | Evaluation | Run the development comparison (the harness exists), then the frozen 30 scenarios × 3 replicates × 3 arms = 270 episodes, and fill in the grounding scores |
 | 8 | Report | Due Dec 10 |
 
 Findings already worth putting in the report:
@@ -338,7 +517,11 @@ Findings already worth putting in the report:
 - Overstock alerts churn early in an episode. This is because the day-1 forecast uses the last
   4 weeks of sales, while the simulator's demand uses a long-run weekday average.
 - The full system reproduces the offline results exactly.
-- The pilot's cost and token profile is in Section 6.
+- The pilot's cost and token profile is in Section 6 (single agent) and Section 7 (team).
+- **Disclose:** the team's output cap is 5,000 (vs 3,000), and its specialist per-call limit is
+  1,600 (raised from 1,000 after the dashboard check).
+- On a store where every product is low, the team spends most of its budget on the inventory
+  specialist, and the pricing specialist goes unused.
 
 ---
 
@@ -351,3 +534,6 @@ Findings already worth putting in the report:
 - **Fill rate**: units sold ÷ units customers wanted.
 - **Core / extended**: results for the first 14 days / for all 28 days.
 - **Portkey**: the course's gateway to the OpenAI model; the key lives only in `.env`.
+- **Arm**: one of the three decision makers being compared: fixed workflow, single agent, agent team.
+- **Supervisor / specialist**: in the agent team, the supervisor makes the final decision; the
+  specialists (inventory, pricing) only recommend.

@@ -106,6 +106,32 @@ def main() -> None:
     comparison.add_argument("--input-rate", help="USD per million provider-reported input tokens")
     comparison.add_argument("--output-rate", help="USD per million provider-reported output tokens")
     comparison.add_argument("--dry-run", action="store_true", help="Write the matched plan only")
+    frozen = commands.add_parser(
+        "evaluate", help="Run (or resume) the frozen matched evaluation over held-out scenarios"
+    )
+    frozen.add_argument("--data-dir", type=Path, default=Path("var/data/m5"))
+    frozen.add_argument("--output", type=Path, default=Path("var/evaluation/frozen-v1"))
+    frozen.add_argument("--replicates", type=int, default=3)
+    frozen.add_argument("--controllers", choices=CONTROLLERS, nargs="+", default=CONTROLLERS)
+    frozen.add_argument("--max-cost-usd", default="5", help="Stop before exceeding this spend")
+    frozen.add_argument("--limit", type=int, help="Run at most this many new episodes")
+    frozen.add_argument("--retry-failed", action="store_true")
+    frozen.add_argument("--allow-dirty", action="store_true", help="Development use only")
+    frozen.add_argument("--dry-run", action="store_true", help="Write the plan only")
+    frozen_summary = commands.add_parser(
+        "evaluate-summary", help="Rebuild results and statistics from saved evaluation rows"
+    )
+    frozen_summary.add_argument("--output", type=Path, default=Path("var/evaluation/frozen-v1"))
+    sample = commands.add_parser(
+        "grounding-sample", help="Write masked explanation packets for human grounding scores"
+    )
+    sample.add_argument("--output", type=Path, default=Path("var/evaluation/frozen-v1"))
+    sample.add_argument("--per-arm", type=int, default=30)
+    grounding_scores = commands.add_parser(
+        "grounding-summary", help="Total completed grounding score sheets per arm"
+    )
+    grounding_scores.add_argument("--output", type=Path, default=Path("var/evaluation/frozen-v1"))
+    grounding_scores.add_argument("sheets", type=Path, nargs="+")
     data_parser = commands.add_parser(
         "prepare-data", help="Curate ten M5 products using training data"
     )
@@ -203,6 +229,41 @@ def main() -> None:
                 dry_run=args.dry_run,
             )
         except (ValueError, ArithmeticError, OSError) as exc:
+            parser.error(str(exc))
+    elif args.command == "evaluate":
+        from ecommerce_agent.frozen_evaluation import run_evaluation
+
+        try:
+            result = run_evaluation(
+                args.data_dir,
+                args.output,
+                config=load_config(args.config),
+                replicates=args.replicates,
+                controllers=args.controllers,
+                max_cost_usd=Decimal(args.max_cost_usd),
+                retry_failed=args.retry_failed,
+                limit=args.limit,
+                dry_run=args.dry_run,
+                allow_dirty=args.allow_dirty,
+            )
+        except (ValueError, ArithmeticError, OSError) as exc:
+            parser.error(str(exc))
+    elif args.command == "evaluate-summary":
+        from ecommerce_agent.frozen_evaluation import reanalyse
+
+        summary = reanalyse(args.output)
+        result = {key: summary[key] for key in ("complete", "episodes_done", "episodes_planned")}
+        result["summary"] = str(args.output / "summary.json")
+    elif args.command == "grounding-sample":
+        from ecommerce_agent.grounding import build_sample
+
+        result = build_sample(args.output, per_arm=args.per_arm)
+    elif args.command == "grounding-summary":
+        from ecommerce_agent.grounding import score_summary
+
+        try:
+            result = score_summary(args.output, args.sheets)
+        except (ValueError, OSError) as exc:
             parser.error(str(exc))
     elif args.command == "episode":
         from ecommerce_agent.episode import EpisodeFailure, run_persisted_episode
