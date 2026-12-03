@@ -383,9 +383,7 @@ def _paired(rows, left, right, families=None):
             "ci95": bootstrap_interval(diffs),
             "scenarios": len(diffs),
             # Lost units: fewer is better, so the left arm wins where the difference is negative.
-            "left_better_in": sum(
-                (d < 0) if metric in LOWER_IS_BETTER else (d > 0) for d in diffs
-            ),
+            "left_better_in": sum((d < 0) if metric in LOWER_IS_BETTER else (d > 0) for d in diffs),
         }
     return result
 
