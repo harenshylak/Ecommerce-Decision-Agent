@@ -162,3 +162,101 @@ def test_single_agent_arm_shows_its_activity_and_usage(postgres_server, tmp_path
         assert {t["tool"] for t in review["tools"]} >= {"forecast_demand", "validate_plan"}
         # Reset without a body keeps the chosen arm.
         assert client.post("/demo/reset", headers=headers).json()["arm"] == "single_agent"
+
+
+def test_dashboard_comparison_runs_every_arm_on_the_same_scenarios(
+    postgres_server, tmp_path, monkeypatch
+):
+    import time
+
+    monkeypatch.setenv("PORTKEY_API_KEY", "test-only")
+    profits = {"fixed": 500.0, "single_agent": 480.0, "multi_agent": 420.0}
+    seen = []
+
+    def episode(scenario, arm):
+        seen.append((scenario.scenario_id, scenario.seed, arm))
+        return {
+            "status": "completed",
+            "profit_28d_usd": profits[arm] + (10 if scenario.family == "demand_surge" else 0),
+            "fill_rate_28d": 0.7,
+            "lost_units_28d": 100,
+            "model_calls": 0 if arm == "fixed" else 12,
+            "input_tokens": 0,
+            "output_tokens": 0,
+            "estimated_model_cost_usd": 0.0 if arm == "fixed" else 0.004,
+            "elapsed_seconds": 1.0,
+            "proposals": 4,
+            "no_ops": 0,
+            "escalations": 0,
+        }
+
+    def runner(arm="fixed"):
+        initial, history = synthetic()
+        return EpisodeRunner(
+            initial,
+            history,
+            load_config(),
+            {"fixed": fixed_controller(history)},
+            arm,
+            server_dsn=postgres_server,
+            runtime_dir=tmp_path,
+        )
+
+    headers = {"X-Demo-Action": "merchant-sandbox"}
+    app = create_demo_app(runner, lambda: (episode, tmp_path), reference=lambda: None)
+    with TestClient(app, base_url="http://localhost") as client:
+        assert client.post("/demo/comparison", json={}).status_code == 403
+        bad = client.post("/demo/comparison", headers=headers, json={"scenarios": ["nope"]})
+        assert bad.status_code == 422
+        started = client.post(
+            "/demo/comparison", headers=headers, json={"scenarios": ["normal", "demand_surge"]}
+        )
+        assert started.is_success and started.json()["job"]["total"] == 6
+        for _ in range(100):
+            state = client.get("/demo/comparison", headers=headers).json()
+            if state["job"]["status"] != "running":
+                break
+            time.sleep(0.05)
+    job = state["job"]
+    assert job["status"] == "completed" and job["done"] == 6
+    # Every arm ran on exactly the same scenarios and seeds.
+    by_arm = {arm: sorted(s[:2] for s in seen if s[2] == arm) for arm in profits}
+    assert by_arm["fixed"] == by_arm["single_agent"] == by_arm["multi_agent"]
+    summary = job["summary"]
+    assert summary["best_profit_arm"] == "fixed"
+    assert summary["arms"]["fixed"]["profit_usd"] == 505
+    assert summary["arms"]["multi_agent"]["profit_vs_fixed_usd"] == -80
+    assert summary["arms"]["single_agent"]["cost_usd"] == 0.008
+    assert (tmp_path / "results.json").is_file()
+
+
+def test_guardrail_checks_block_unapproved_changes_and_duplicate_orders(postgres_server, tmp_path):
+    def runner(arm="fixed"):
+        initial, history = synthetic()
+        return EpisodeRunner(
+            initial,
+            history,
+            load_config(),
+            {"fixed": fixed_controller(history)},
+            arm,
+            server_dsn=postgres_server,
+            runtime_dir=tmp_path,
+        )
+
+    headers = {"X-Demo-Action": "merchant-sandbox"}
+    with TestClient(create_demo_app(runner), base_url="http://localhost") as client:
+        assert client.post("/demo/guardrails").status_code == 403
+        before = client.get("/demo/state", headers=headers).json()
+        response = client.post("/demo/guardrails", headers=headers)
+        assert response.is_success, response.text
+        result = response.json()
+        after = client.get("/demo/state", headers=headers).json()
+    assert result["passed"], [c for c in result["checks"] if not c["passed"]]
+    assert len(result["checks"]) == 8
+    blocked = [c for c in result["checks"] if c["group"] == "Unapproved price change"]
+    assert all(not c["prices_changed"] for c in blocked)
+    assert all(c["after"]["executions"] == 0 for c in blocked)
+    retry = result["checks"][5]
+    assert retry["after"]["executions"] - retry["before"]["executions"] == 1
+    # The checks use their own sandbox; the merchant's demo store is untouched.
+    assert before["snapshot"] == after["snapshot"]

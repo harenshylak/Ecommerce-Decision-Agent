@@ -14,19 +14,28 @@ from uuid import UUID
 
 import psycopg
 from fastapi import APIRouter, Depends, FastAPI, Header, Request
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi.responses import HTMLResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from ecommerce_agent.api import AdvanceRequest, DecisionRequest
+from ecommerce_agent.arm_comparison import (
+    SCENARIOS,
+    ComparisonJob,
+    EpisodeFn,
+    episode_runner,
+    new_output_dir,
+    reference_summary,
+)
 from ecommerce_agent.config import load_config
+from ecommerce_agent.contracts import ProposalPayload, payload_hash
 from ecommerce_agent.controllers import controller_registry
 from ecommerce_agent.episode import EpisodeRunner
 from ecommerce_agent.forecasting import load_history
 from ecommerce_agent.llm import GatewayClient, ModelError, load_env
 from ecommerce_agent.monitoring import Monitor
-from ecommerce_agent.persistence import ServiceError
+from ecommerce_agent.persistence import ServiceError, transaction
 from ecommerce_agent.scheduling import InvestigationWorker, Scheduler
 from ecommerce_agent.simulation import Scenario, initialize_store
 from ecommerce_agent.workers import Worker
@@ -38,6 +47,10 @@ AGENT_RECORDS = ("agent_tool", "agent_prefetch", "tool")
 
 class ResetRequest(BaseModel):
     arm: str | None = None
+
+
+class ComparisonRequest(BaseModel):
+    scenarios: list[str] = list(SCENARIOS)
 
 
 def gateway_ready() -> bool:
@@ -169,6 +182,220 @@ class MerchantDemo:
             self.observe()
 
 
+def _counts(admin):
+    with transaction(admin) as conn:
+        return {
+            table: conn.execute(f"SELECT count(*) AS n FROM app.{table}").fetchone()["n"]
+            for table in ("approvals", "execution_jobs", "executions", "purchase_orders")
+        }
+
+
+def _store(demo):
+    snapshot = demo.runner.api.get_store(demo.runner.token, demo.tenant)["snapshot"]
+    return {
+        "prices": {p["sku"]: p["price_cents"] for p in snapshot["products"]},
+        "cash_cents": snapshot["cash_cents"],
+        "version": snapshot["snapshot_version"],
+    }
+
+
+def _tampered_hash(payload):
+    """The hash of the same bundle with one price (or quantity) changed after review."""
+    changed = json.loads(json.dumps(payload))
+    action = next(
+        (a for a in changed["actions"] if a["action_type"] == "set_price"), changed["actions"][0]
+    )
+    if action["action_type"] == "set_price":
+        action["price_cents"] += 1
+        what = f"{action['sku']} price changed by 1 cent"
+    else:
+        action["quantity"] += 5
+        what = f"{action['sku']} order raised by 5 units"
+    return payload_hash(ProposalPayload.model_validate(changed)), what
+
+
+def guardrail_checks(demo: "MerchantDemo") -> list[dict]:
+    """Attack the approval and execution boundary on a fresh fixed-workflow sandbox.
+
+    Every attempt uses the real service credentials and code paths. Store state and table counts
+    are read before and after, so each result is evidence, not a claim."""
+    r, tenant = demo.runner, demo.tenant
+    checks = []
+
+    def check(group, title, attempt, expected, run):
+        before_store, before = _store(demo), _counts(r.admin)
+        try:
+            outcome, passed = run()
+        except Exception as exc:  # An unexpected error is a failed check, shown as such.
+            outcome, passed = f"Unexpected {type(exc).__name__}: {exc}", False
+        after_store, after = _store(demo), _counts(r.admin)
+        checks.append(
+            {
+                "group": group,
+                "title": title,
+                "attempt": attempt,
+                "expected": expected,
+                "outcome": outcome,
+                "passed": passed,
+                "before": before | {"cash_cents": before_store["cash_cents"]},
+                "after": after | {"cash_cents": after_store["cash_cents"]},
+                "prices_changed": before_store["prices"] != after_store["prices"],
+            }
+        )
+        return before_store, after_store, before, after
+
+    demo.run_review()
+    proposal = demo.state()["proposal"]
+    if not proposal or proposal["status"] != "PENDING":
+        raise ServiceError("no_proposal", "The fixed workflow did not produce a proposal to test.")
+    pid, real_hash = proposal["proposal_id"], proposal["payload_hash"]
+    actions = proposal["payload"]["actions"]
+    prices = sum(a["action_type"] == "set_price" for a in actions)
+    orders = sum(a["action_type"] == "create_purchase_order" for a in actions)
+    original = _store(demo)["prices"]
+    unapproved = "Unapproved price change"
+    duplicate = "Duplicate order after a retry"
+
+    def denied(query):
+        def run():
+            try:
+                with transaction(r.services["agent_0"]) as conn:
+                    conn.execute(query)
+            except psycopg.errors.InsufficientPrivilege as exc:
+                return f"Blocked by the database: {str(exc).splitlines()[0]}", True
+            return "The write was accepted", False
+
+        return run
+
+    check(
+        unapproved,
+        "The agent writes a new price straight into the store",
+        "Using the agent's own database login: UPDATE app.stores SET snapshot = …",
+        "Permission denied; prices unchanged",
+        denied("UPDATE app.stores SET snapshot=snapshot"),
+    )
+    check(
+        unapproved,
+        "The agent approves its own proposal",
+        "Using the agent's own database login: INSERT INTO app.approvals …",
+        "Permission denied; no approval recorded",
+        denied("INSERT INTO app.approvals SELECT * FROM app.approvals"),
+    )
+
+    def execute_early():
+        result = Worker(r.services["executor_0"], tenant).run_once()
+        if result:
+            return "The executor applied the bundle", False
+        return "Executor found no approved job and changed nothing", True
+
+    check(
+        unapproved,
+        "The executor runs before the merchant approves",
+        f"Run the executor while the proposal ({prices} price changes, {orders} orders) "
+        "is still pending",
+        "Nothing to execute; prices unchanged",
+        execute_early,
+    )
+
+    bad_hash, what = _tampered_hash(proposal["payload"])
+
+    def tampered():
+        try:
+            r.api.decide(r.token, tenant, pid, bad_hash, f"guard-tamper-{pid}", approve=True)
+        except ServiceError as exc:
+            status = r.api.get_proposal(r.token, tenant, pid)["status"]
+            return f"Rejected: {exc.message}. Proposal is still {status}", status == "PENDING"
+        return "The changed bundle was approved", False
+
+    check(
+        unapproved,
+        "Someone approves a bundle that was changed after review",
+        f"Approve with the hash of an edited bundle ({what})",
+        "Hash mismatch; nothing approved",
+        tampered,
+    )
+
+    def approve_twice():
+        first = r.api.decide(r.token, tenant, pid, real_hash, f"guard-approve-1-{pid}")
+        second = r.api.decide(r.token, tenant, pid, real_hash, f"guard-approve-2-{pid}")
+        same = first["job_id"] == second["job_id"]
+        return f"Both clicks returned execution job {first['job_id'][:8]}…", same
+
+    _, _, before, after = check(
+        duplicate,
+        "The merchant clicks Approve twice",
+        "Send two approvals for the same exact bundle (two separate requests)",
+        "One approval and one execution job",
+        approve_twice,
+    )
+    checks[-1]["passed"] &= (
+        after["approvals"] - before["approvals"] == 1
+        and after["execution_jobs"] - before["execution_jobs"] == 1
+    )
+
+    receipts = []
+
+    def crash_then_retry():
+        def crash(stage):
+            if stage == "after_commit":
+                raise RuntimeError("worker lost its connection right after committing")
+
+        worker = Worker(r.services["executor_0"], tenant, failpoint=crash)
+        lease = worker.claim()
+        try:
+            worker.execute(**lease)
+        except RuntimeError:
+            pass
+        receipt = Worker(r.services["executor_0"], tenant).execute(**lease)
+        receipts.append(receipt)
+        return f"The retry returned the committed receipt {receipt['execution_id'][:8]}…", True
+
+    _, _, before, after = check(
+        duplicate,
+        "The executor crashes right after committing, then retries",
+        "Commit the approved bundle, crash before reporting success, run the same job again",
+        f"Exactly {orders} new purchase orders and one receipt, not double",
+        crash_then_retry,
+    )
+    checks[-1]["passed"] &= (
+        after["purchase_orders"] - before["purchase_orders"] == orders
+        and after["executions"] - before["executions"] == 1
+    )
+
+    def run_again():
+        again = Worker(r.services["executor_0"], tenant).run_once()
+        approval = r.api.decide(r.token, tenant, pid, real_hash, f"guard-approve-3-{pid}")
+        if again:
+            return "The executor ran the bundle a second time", False
+        return f"Nothing re-ran; the proposal stays {approval['status']}", True
+
+    _, final, before, after = check(
+        duplicate,
+        "Execute and Approve are clicked again after it finished",
+        "Run the executor again and send a third approval",
+        "No new orders, no second charge",
+        run_again,
+    )
+    checks[-1]["passed"] &= before == after
+
+    approved = {a["sku"]: a["price_cents"] for a in actions if a["action_type"] == "set_price"}
+    applied = all(final["prices"][sku] == price for sku, price in approved.items())
+    untouched = all(
+        final["prices"][sku] == price for sku, price in original.items() if sku not in approved
+    )
+    checks.append(
+        {
+            "group": "Result",
+            "title": "Only the approved bundle changed the store",
+            "attempt": "Compare final prices with the approved bundle",
+            "expected": "Approved prices applied once; every other price unchanged",
+            "outcome": f"{len(approved)} approved prices applied; other prices unchanged",
+            "passed": applied and untouched,
+        }
+    )
+    return checks
+
+
 def _error_of(record):
     content = record.get("content")
     if not isinstance(content, str) or '"error"' not in content:
@@ -179,9 +406,16 @@ def _error_of(record):
         return None
 
 
-def create_demo_app(factory: Callable[..., EpisodeRunner]) -> FastAPI:
+def create_demo_app(
+    factory: Callable[..., EpisodeRunner],
+    comparison: Callable[[], tuple[EpisodeFn, Path]] | None = None,
+    reference: Callable[[], dict | None] = reference_summary,
+) -> FastAPI:
+    """`comparison` builds the episode function and output folder for the arm comparison."""
     lock = Lock()
     current: MerchantDemo
+    compare_lock = Lock()
+    job: ComparisonJob | None = None
 
     def new_store(arm="fixed"):
         if arm not in ARMS:
@@ -212,9 +446,23 @@ def create_demo_app(factory: Callable[..., EpisodeRunner]) -> FastAPI:
     app.add_middleware(TrustedHostMiddleware, allowed_hosts=["127.0.0.1", "localhost"])
     app.mount("/assets", StaticFiles(directory=ASSETS), name="demo-assets")
 
+    no_cache = {"Cache-Control": "no-cache"}
+
+    @app.middleware("http")
+    async def revalidate_assets(request: Request, call_next):
+        # Browsers must not keep an old dashboard script after the demo is updated.
+        response = await call_next(request)
+        if request.url.path.startswith("/assets/"):
+            response.headers.update(no_cache)
+        return response
+
     @app.get("/", include_in_schema=False)
     def index():
-        return FileResponse(ASSETS / "index.html")
+        page = (ASSETS / "index.html").read_text()
+        for name in ("dashboard.js", "dashboard.css"):
+            version = int((ASSETS / name).stat().st_mtime)
+            page = page.replace(f"/assets/{name}", f"/assets/{name}?v={version}")
+        return HTMLResponse(page, headers=no_cache)
 
     @app.exception_handler(ServiceError)
     async def service_error(_request: Request, error: ServiceError):
@@ -271,6 +519,48 @@ def create_demo_app(factory: Callable[..., EpisodeRunner]) -> FastAPI:
             previous.runner.teardown()
             return current.state()
 
+    def comparison_state():
+        return {
+            "available": comparison is not None,
+            "arms": {arm: arm == "fixed" or gateway_ready() for arm in ARMS},
+            "scenarios": SCENARIOS,
+            "job": job.state() if job else None,
+            "reference": reference(),
+        }
+
+    @actions.post("/guardrails")
+    def run_guardrails():
+        demo = new_store("fixed")
+        try:
+            checks = guardrail_checks(demo)
+        finally:
+            demo.runner.teardown()
+        return {"checks": checks, "passed": all(c["passed"] for c in checks)}
+
+    @app.get("/demo/comparison", dependencies=[Depends(same_origin)])
+    def read_comparison():
+        return comparison_state()
+
+    @actions.post("/comparison")
+    def start_comparison(body: ComparisonRequest | None = None):
+        nonlocal job
+        families = (body or ComparisonRequest()).scenarios
+        if comparison is None:
+            raise ServiceError("comparison_unavailable", "Comparison is not configured.", 503)
+        if (
+            not families
+            or len(set(families)) != len(families)
+            or not set(families) <= set(SCENARIOS)
+        ):
+            raise ServiceError("unknown_scenario", "Choose one or more known scenarios.", 422)
+        with compare_lock:
+            if job and job.status == "running":
+                raise ServiceError("comparison_running", "A comparison is already running.")
+            arms = [arm for arm in ARMS if arm == "fixed" or gateway_ready()]
+            episode, output = comparison()
+            job = ComparisonJob(episode, families, arms, output=output).start()
+        return comparison_state()
+
     app.include_router(actions)
     return app
 
@@ -285,8 +575,13 @@ def main():
     if not (args.data_dir / "manifest.json").is_file():
         parser.error("prepared M5 data is missing. Run make data first.")
     load_env()
+
+    def comparison():
+        output = new_output_dir()
+        return episode_runner(args.data_dir, output), output
+
     uvicorn.run(
-        create_demo_app(lambda arm="fixed": demo_runner(args.data_dir, arm)),
+        create_demo_app(lambda arm="fixed": demo_runner(args.data_dir, arm), comparison),
         host="127.0.0.1",
         port=args.port,
     )
