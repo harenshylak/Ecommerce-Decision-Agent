@@ -260,3 +260,40 @@ def test_guardrail_checks_block_unapproved_changes_and_duplicate_orders(postgres
     assert retry["after"]["executions"] - retry["before"]["executions"] == 1
     # The checks use their own sandbox; the merchant's demo store is untouched.
     assert before["snapshot"] == after["snapshot"]
+
+
+def test_review_trail_steps_are_readable():
+    import json
+
+    from ecommerce_agent.demo_ui import _step
+
+    pydantic = (
+        "1 validation error for tuple[...]\n1.create_purchase_order.quantity\n"
+        "  Input should be greater than 0 [type=greater_than, input_value=0]\n    more"
+    )
+    refused = _step(
+        {
+            "kind": "agent_tool",
+            "conv": "inventory:c1",
+            "name": "submit_recommendation",
+            "content": json.dumps({"error": pydantic}),
+        }
+    )
+    assert refused["error"] == "quantity: Input should be greater than 0"
+
+    asked = _step(
+        {
+            "kind": "agent_tool",
+            "conv": "main",
+            "name": "ask_pricing_specialist",
+            "call_id": "c2",
+            "content": json.dumps(
+                {"specialist": "pricing", "recommended_actions": None, "note": "ran out"}
+            ),
+        }
+    )
+    assert asked["answer"] == {"actions": None, "note": "ran out"} and asked["call_id"] == "c2"
+
+    failed = _step({"kind": "agent_model_error", "conv": "pricing:c2", "error": "timeout"})
+    assert failed["name"] == "model_error" and failed["failed"] == "timeout"
+    assert _step({"kind": "agent_prefetch", "conv": "pricing:c2"})["name"] == "briefing"

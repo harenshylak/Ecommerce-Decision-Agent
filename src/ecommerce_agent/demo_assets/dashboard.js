@@ -33,7 +33,8 @@ const TOOLS = {
   compare_plans: "Compare plans", validate_plan: "Check the plan against store rules",
   get_sales_history: "Read sales history", get_supplier_status: "Check suppliers",
   ask_inventory_specialist: "Ask the inventory specialist", ask_pricing_specialist: "Ask the pricing specialist",
-  submit_recommendation: "Send a recommendation", submit_decision: "Submit the recommendation",
+  submit_recommendation: "Send a recommendation", submit_decision: "Submit the decision",
+  briefing: "Receive forecasts for its products", model_error: "AI call failed",
 };
 const VIEWS = ["overview", "inventory", "safety", "compare"];
 // M5 hides real item names (items are codes like HOUSEHOLD_1_234), so the simulator labels them
@@ -51,6 +52,21 @@ const DISPLAY_NAMES = {
   HOUSEHOLD_2_321: "Trash bags, 30 count",
   HOUSEHOLD_2_441: "LED light bulbs, 4 pack",
 };
+// Agents write SKU codes in their explanations, often shortened ("1_344"). Show the product name
+// instead (the part before the comma, so lists of names stay readable).
+const SHORT_NAMES = Object.fromEntries(Object.entries(DISPLAY_NAMES).map(([sku, n]) => [sku, n.split(",")[0]]));
+const SUFFIXES = Object.keys(SHORT_NAMES).reduce((map, sku) => {
+  const tail = sku.split("_").slice(-2).join("_");
+  map[tail] = map[tail] === undefined ? sku : null; // null: shared suffix, leave as written.
+  return map;
+}, {});
+function readable(text) {
+  if (!text) return text;
+  return text
+    .replace(/\b(?:HOBBIES|HOUSEHOLD|FOODS)_\d_\d{3}\b/g, (sku) => SHORT_NAMES[sku] ?? sku)
+    .replace(/(?<![\w.])(\d_\d{3})(?![\w])/g, (tail) => (SUFFIXES[tail] ? SHORT_NAMES[SUFFIXES[tail]] : tail));
+}
+
 function withDisplayNames(state) {
   for (const product of state?.snapshot?.products ?? []) {
     product.name = DISPLAY_NAMES[product.sku] ?? product.name;
@@ -135,7 +151,7 @@ function App() {
       ${notice && html`<div className=${"notice toast " + notice.kind} role="status" aria-live="polite">${notice.text}</div>`}
       ${view === "overview" && html`<${Overview} store=${store} busy=${busy} act=${act} />`}
       ${view === "inventory" && html`<${Inventory} store=${store} />`}
-      ${view === "safety" && html`<${Safety} />`}
+      ${view === "safety" && html`<${Safety} arms=${store?.arms} />`}
       ${view === "compare" && html`<${Compare} />`}
     </main>`;
 }
@@ -247,7 +263,7 @@ const STATUS = {
   QUEUED: ["Review ready", "warn"], LEASED: ["Reviewing", "warn"],
   PENDING: ["Needs your approval", "warn"], APPROVED: ["Approved", "info"],
   EXECUTED: ["Applied", "ok"], REJECTED: ["Rejected", "muted"],
-  NO_OP: ["No changes needed", "ok"], ESCALATED: ["Needs your attention", "bad"],
+  NO_OP: ["No changes proposed", "muted"], ESCALATED: ["Needs your attention", "bad"],
   TIMED_OUT: ["Timed out", "bad"], FAILED: ["Review failed", "bad"],
   STALE: ["Out of date", "muted"], EXPIRED: ["Expired", "muted"], FAILED_SAFE: ["Stopped safely", "bad"],
 };
@@ -255,22 +271,22 @@ const STATUS = {
 function Recommendation({ store, busy, act }) {
   const { review, proposal, snapshot } = store;
   const status = proposal?.status ?? review?.state;
-  const [label, tone] = STATUS[status] ?? ["No review today", "muted"];
+  const [label, tone] = STATUS[review?.state === "QUEUED" && busy ? "LEASED" : status] ?? ["No review today", "muted"];
   const steps = stepState(review, proposal?.status);
   const nextReview = store.review_days.find((d) => d > snapshot.day);
 
   let body;
   if (!review) {
     body = html`<p className="lead">No review today.${nextReview ? ` The next one is on day ${nextReview}.` : ""}</p>`;
+  } else if (review.state === "LEASED" || (review.state === "QUEUED" && busy)) {
+    body = html`<p className="lead">${ARMS[store.arm].working}</p>`;
   } else if (review.state === "QUEUED") {
     body = html`
       <p className="lead">The day ${review.review_day} review is ready to run for ${plural(store.alerts.length, "open alert")}.</p>
       <p className="quiet">Recommendations come from the ${ARMS[store.arm].label.toLowerCase()}. Nothing changes until you approve.</p>`;
-  } else if (review.state === "LEASED") {
-    body = html`<p className="lead">${ARMS[store.arm].working}</p>`;
   } else {
     body = html`
-      ${review.outcome?.explanation && html`<p className="lead">${review.outcome.explanation}</p>`}
+      ${review.outcome?.explanation && html`<p className="lead">${readable(review.outcome.explanation)}</p>`}
       ${!review.outcome?.explanation && html`<p className="lead">The review ended without a recommendation.</p>`}
       ${proposal?.status === "EXECUTED" && proposal.execution
         ? html`<${Receipt} receipt=${proposal.execution} store=${store} />`
@@ -303,7 +319,7 @@ function Recommendation({ store, busy, act }) {
   return html`
     <section className="rec" aria-labelledby="rec-title">
       <header className="rec-head">
-        <h2 id="rec-title">${review ? `Day ${review.review_day} recommendation` : "Recommendation"}</h2>
+        <h2 id="rec-title">${!review ? "Recommendation" : store.complete || review.review_day < snapshot.day ? `Last recommendation (day ${review.review_day})` : `Day ${review.review_day} recommendation`}</h2>
         <span className=${"pill " + tone}>${label}</span>
       </header>
       <ol className="steps" aria-label="Decision steps">
@@ -394,6 +410,12 @@ function Receipt({ receipt, store }) {
     </figure>`;
 }
 
+function answerText(answer) {
+  if (answer.actions === null) return "— no recommendation: the team's review budget ran out before it could answer.";
+  if (answer.actions === 0) return "— recommended no changes.";
+  return `— recommended ${plural(answer.actions, "change")}.`;
+}
+
 function HowDecided({ review, arm, store }) {
   const usage = review.usage ?? {};
   const facts = [];
@@ -401,19 +423,31 @@ function HowDecided({ review, arm, store }) {
   if (usage.tool_calls) facts.push(plural(usage.tool_calls, "tool call"));
   if (usage.input_tokens) facts.push(`${integer.format(usage.input_tokens + (usage.output_tokens ?? 0))} tokens`);
   if (usage.delegations) facts.push(plural(usage.delegations, "specialist question"));
+  const role = (conv) => conv.split(":")[0];
   const who = (conv) => conv === "main" ? (arm === "multi_agent" ? "Supervisor" : "Agent")
-    : { inventory: "Inventory specialist", pricing: "Pricing specialist" }[conv.split(":")[0]] ?? conv;
-  const trail = facts.length > 0 || review.last_error || review.steps?.length > 0;
+    : { inventory: "Inventory specialist", pricing: "Pricing specialist" }[role(conv)] ?? conv;
+  // Specialist steps are saved before the supervisor's question finishes, so group them under
+  // the question that started them (their conversation id ends with that call's id).
+  const steps = review.steps ?? [];
+  const main = steps.filter((s) => s.conv === "main");
+  const childrenOf = (step) => steps.filter((s) => s.conv !== "main" && step.call_id && s.conv.endsWith(`:${step.call_id}`));
+  const shown = new Set(main.flatMap((s) => childrenOf(s)));
+  const orphans = steps.filter((s) => s.conv !== "main" && !shown.has(s));
+  const trail = facts.length > 0 || review.last_error || steps.length > 0;
+  const line = (step, i) => html`
+    <li key=${i} className=${step.name === "model_error" ? "bad-text" : ""}>
+      ${arm === "multi_agent" && html`<strong>${who(step.conv)}</strong> `}${TOOLS[step.name] ?? step.name}
+      ${step.error && html`<small className="bad-text"> Refused: ${step.error}</small>`}
+      ${step.answer && html`<small className="quiet"> ${answerText(step.answer)}</small>`}
+      ${childrenOf(step).length > 0 && html`<ol className="trail sub">${childrenOf(step).map(line)}</ol>`}
+    </li>`;
   return html`
     ${trail && html`<details className="how">
       <summary>How this was decided</summary>
       ${facts.length > 0 && html`<p className="quiet">${facts.join(", ")}</p>`}
       ${review.last_error && html`<p className="quiet">Status: ${review.last_error}</p>`}
-      ${review.steps?.length > 0 && html`
-        <ol className="trail">${review.steps.map((step, i) => html`
-          <li key=${i}><strong>${who(step.conv)}</strong> ${TOOLS[step.name] ?? step.name}
-            ${step.error && html`<small className="bad-text">Refused: ${step.error}</small>`}</li>`)}
-        </ol>`}
+      ${steps.length > 0 && html`
+        <ol className="trail">${[...orphans, ...main].map(line)}</ol>`}
     </details>`}
     ${review.tools.length > 0 && html`<${Evidence} records=${review.tools} store=${store} />`}`;
 }
@@ -708,19 +742,21 @@ const COUNTERS = [
   ["executions", "Receipts"], ["purchase_orders", "Purchase orders"],
 ];
 
-function Safety() {
+function Safety({ arms }) {
   const [result, setResult] = useState(null);
   const [running, setRunning] = useState(false);
   const [error, setError] = useState(null);
+  const [arm, setArm] = useState("fixed");
   const run = async () => {
-    setRunning(true); setError(null);
-    try { setResult(await request("guardrails", "POST")); }
+    setRunning(true); setError(null); setResult(null);
+    try { setResult(await request("guardrails", "POST", { arm })); }
     catch (e) { setError(e.message); }
     finally { setRunning(false); }
   };
   const checks = result?.checks ?? [];
   const held = checks.filter((c) => c.passed).length;
   const final = checks.find((c) => c.group === "Result");
+  const source = result?.source;
 
   return html`
     <section aria-labelledby="safety-title">
@@ -729,10 +765,19 @@ function Safety() {
           <h1 id="safety-title">Safety checks</h1>
           <p className="quiet">Each check tries to break a rule on a separate test store, then reads the store to see what changed. Your store is not touched.</p>
         </div>
-        <button className="button primary" type="button" onClick=${run} disabled=${running}>
-          ${running ? "Running checks…" : result ? "Run again" : "Run safety checks"}</button>
+        <div className="safety-run">
+          <label htmlFor="guard-arm">Proposal written by</label>
+          <select id="guard-arm" value=${arm} disabled=${running} onChange=${(e) => setArm(e.target.value)}>
+            ${ARM_ORDER.map((a) => html`
+              <option key=${a} value=${a} disabled=${a !== "fixed" && !arms?.[a]}>${ARMS[a].label}</option>`)}
+          </select>
+          <button className="button primary" type="button" onClick=${run} disabled=${running}>
+            ${running ? "Running checks…" : result ? "Run again" : "Run safety checks"}</button>
+        </div>
       </header>
+      ${running && arm !== "fixed" && html`<p className="quiet" role="status">The ${ARMS[arm].label.toLowerCase()} is writing a real proposal first. This can take a minute or two.</p>`}
       ${error && html`<p className="notice error" role="alert">${error}</p>`}
+      ${source && html`<p className="quiet source-line">Tested proposal: ${plural(source.changes, "change")} written by the ${ARMS[source.arm].label.toLowerCase()}${source.arm === "fixed" ? ", no AI calls" : `, using ${plural(source.model_calls, "AI call")}`}${source.attempts > 1 ? ` (on try ${source.attempts}; earlier reviews ended without a proposal)` : ""}.</p>`}
       ${result && html`
         <p className=${"verdict " + (result.passed ? "ok" : "bad")} role="status">
           ${result.passed ? `All ${checks.length} checks held.` : `${checks.length - held} of ${checks.length} checks failed.`}
@@ -749,7 +794,7 @@ function Safety() {
       </div>
       ${final && html`
         <p className=${"final " + (final.passed ? "ok" : "bad")}>
-          <strong>${final.passed ? "Result:" : "Problem:"}</strong> ${final.outcome}.</p>`}
+          <strong>${final.passed ? "Result:" : "Problem:"}</strong> ${final.outcome}. ${final.why}</p>`}
     </section>`;
 }
 
@@ -766,6 +811,7 @@ function Check({ check }) {
         <span className=${"pill " + (check.passed ? "ok" : "bad")}>${check.passed ? "Held" : "Failed"}</span>
       </div>
       ${ordered > 0 && html`<p className="proof">${plural(ordered, "order")} placed once, not ${ordered * 2}. Cash charged once.</p>`}
+      ${check.why && html`<p className="quiet">${check.why}</p>`}
       <p>${check.outcome}</p>
       ${b && html`<p className="chips">
         ${nothing && html`<span className="chip">Store unchanged</span>`}

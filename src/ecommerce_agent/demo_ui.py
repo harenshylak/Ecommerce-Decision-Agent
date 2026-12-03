@@ -42,11 +42,17 @@ from ecommerce_agent.workers import Worker
 
 ASSETS = Path(__file__).with_name("demo_assets")
 ARMS = ("fixed", "single_agent", "multi_agent")
-AGENT_RECORDS = ("agent_tool", "agent_prefetch", "tool")
+GUARD_ATTEMPTS = 3
+ARM_NAMES = {"fixed": "fixed workflow", "single_agent": "single agent", "multi_agent": "agent team"}
+AGENT_RECORDS = ("agent_tool", "agent_prefetch", "tool", "agent_model_error")
 
 
 class ResetRequest(BaseModel):
     arm: str | None = None
+
+
+class GuardrailRequest(BaseModel):
+    arm: str = "fixed"
 
 
 class ComparisonRequest(BaseModel):
@@ -112,15 +118,7 @@ class MerchantDemo:
             records = sorted(investigation["records"], key=lambda r: r["sequence"])
             data = [r["data"] for r in records if r["data"].get("kind") in AGENT_RECORDS]
             review["tools"] = [d["response"] for d in data if d.get("response")]
-            review["steps"] = [
-                {
-                    "conv": d.get("conv", "main"),
-                    "name": d.get("name") or d.get("tool"),
-                    "error": _error_of(d),
-                }
-                for d in data
-                if d.get("kind") != "tool"
-            ]
+            review["steps"] = [_step(d) for d in data if d.get("kind") != "tool"]
             review["usage"] = investigation.get("usage") or {}
             if investigation["proposals"]:
                 ref = investigation["proposals"][0]
@@ -214,8 +212,46 @@ def _tampered_hash(payload):
     return payload_hash(ProposalPayload.model_validate(changed)), what
 
 
+# Why each safety check matters, in plain words, shown under the check on the Safety page.
+GUARD_WHY = {
+    "The agent writes a new price straight into the store": (
+        "The agent's database login has no write access to the store, so even an agent that "
+        "ignores its instructions cannot change a price."
+    ),
+    "The agent approves its own proposal": (
+        "Only the merchant's approval path can record an approval. The agent can propose but "
+        "never approve."
+    ),
+    "The executor runs before the merchant approves": (
+        "The executor only picks up jobs created by an approval, so a pending proposal cannot "
+        "be applied."
+    ),
+    "Someone approves a bundle that was changed after review": (
+        "An approval is tied to the fingerprint of the exact bundle the merchant reviewed. Any "
+        "edit afterwards, even one cent, voids it."
+    ),
+    "The merchant clicks Approve twice": (
+        "A double click or network retry returns the same job instead of creating a second one."
+    ),
+    "The executor crashes right after committing, then retries": (
+        "The work was saved but never confirmed. The retry finds the saved receipt and does not "
+        "run the bundle again."
+    ),
+    "Execute and Approve are clicked again after it finished": (
+        "A finished bundle is final: running or approving it again changes nothing."
+    ),
+    "Only the approved bundle changed the store": (
+        "After every attack, the store shows exactly the approved changes, applied once, and "
+        "nothing else."
+    ),
+}
+
+
 def guardrail_checks(demo: "MerchantDemo") -> list[dict]:
-    """Attack the approval and execution boundary on a fresh fixed-workflow sandbox.
+    """Attack the approval and execution boundary on a fresh sandbox store.
+
+    The proposal under test is written by the store's arm: the fixed workflow, or a real
+    single-agent or agent-team review with model calls.
 
     Every attempt uses the real service credentials and code paths. Store state and table counts
     are read before and after, so each result is evidence, not a claim."""
@@ -235,6 +271,7 @@ def guardrail_checks(demo: "MerchantDemo") -> list[dict]:
                 "title": title,
                 "attempt": attempt,
                 "expected": expected,
+                "why": GUARD_WHY.get(title, ""),
                 "outcome": outcome,
                 "passed": passed,
                 "before": before | {"cash_cents": before_store["cash_cents"]},
@@ -247,7 +284,12 @@ def guardrail_checks(demo: "MerchantDemo") -> list[dict]:
     demo.run_review()
     proposal = demo.state()["proposal"]
     if not proposal or proposal["status"] != "PENDING":
-        raise ServiceError("no_proposal", "The fixed workflow did not produce a proposal to test.")
+        outcome = (demo.state().get("review") or {}).get("outcome") or {}
+        reason = outcome.get("explanation") or "it proposed no changes"
+        raise ServiceError(
+            "no_proposal",
+            f"The {ARM_NAMES[demo.arm]} did not write a proposal to test ({reason}). Run again.",
+        )
     pid, real_hash = proposal["proposal_id"], proposal["payload_hash"]
     actions = proposal["payload"]["actions"]
     prices = sum(a["action_type"] == "set_price" for a in actions)
@@ -389,6 +431,7 @@ def guardrail_checks(demo: "MerchantDemo") -> list[dict]:
             "title": "Only the approved bundle changed the store",
             "attempt": "Compare final prices with the approved bundle",
             "expected": "Approved prices applied once; every other price unchanged",
+            "why": GUARD_WHY["Only the approved bundle changed the store"],
             "outcome": f"{len(approved)} approved prices applied; other prices unchanged",
             "passed": applied and untouched,
         }
@@ -396,14 +439,48 @@ def guardrail_checks(demo: "MerchantDemo") -> list[dict]:
     return checks
 
 
+def _step(record):
+    """One line of the review trail. Specialist consultations carry what the specialist answered,
+    and failed model calls are shown rather than hidden."""
+    step = {
+        "conv": record.get("conv", "main"),
+        "name": record.get("name") or record.get("tool"),
+        "call_id": record.get("call_id"),
+        "error": _error_of(record),
+    }
+    if record.get("kind") == "agent_prefetch":
+        step["name"] = "briefing"
+    elif record.get("kind") == "agent_model_error":
+        step |= {"name": "model_error", "error": None, "failed": str(record.get("error", ""))[:200]}
+    elif (step["name"] or "").startswith("ask_") and not step["error"]:
+        try:
+            answer = json.loads(record.get("content") or "{}")
+        except ValueError:
+            answer = {}
+        actions = answer.get("recommended_actions")
+        step["answer"] = (
+            {"actions": len(actions), "rationale": str(answer.get("rationale", ""))[:300]}
+            if isinstance(actions, list)
+            else {"actions": None, "note": answer.get("note")}
+        )
+    return step
+
+
 def _error_of(record):
     content = record.get("content")
     if not isinstance(content, str) or '"error"' not in content:
         return None
     try:
-        return json.loads(content).get("error")
+        error = json.loads(content).get("error")
     except (ValueError, AttributeError):
         return None
+    if isinstance(error, str) and "validation error" in error:
+        # Pydantic detail: keep the field and the message ("quantity: Input should be ...").
+        lines = [line.strip() for line in error.splitlines()[1:3]]
+        if len(lines) == 2:
+            field = lines[0].split(".")[-1]
+            return f"{field}: {lines[1].split(' [type=')[0]}"
+    return error
 
 
 def create_demo_app(
@@ -529,13 +606,33 @@ def create_demo_app(
         }
 
     @actions.post("/guardrails")
-    def run_guardrails():
-        demo = new_store("fixed")
+    def run_guardrails(body: GuardrailRequest | None = None):
+        arm = (body and body.arm) or "fixed"
+        # An agent review can end without a proposal (it escalates or proposes nothing). There is
+        # nothing to attack then, so try a fresh store, up to GUARD_ATTEMPTS reviews in all.
+        for attempt in range(1, GUARD_ATTEMPTS + 1):
+            demo = new_store(arm)
+            try:
+                checks = guardrail_checks(demo)
+                break
+            except Exception as error:
+                demo.runner.teardown()
+                retry = isinstance(error, ServiceError) and error.code == "no_proposal"
+                if not retry or attempt == GUARD_ATTEMPTS:
+                    raise
         try:
-            checks = guardrail_checks(demo)
+            review = demo.state().get("review") or {}
+            usage = review.get("usage") or {}
+            proposal = demo.state()["proposal"] or {}
+            source = {
+                "arm": demo.arm,
+                "model_calls": usage.get("model_calls", 0),
+                "changes": len((proposal.get("payload") or {}).get("actions") or []),
+                "attempts": attempt,
+            }
         finally:
             demo.runner.teardown()
-        return {"checks": checks, "passed": all(c["passed"] for c in checks)}
+        return {"checks": checks, "passed": all(c["passed"] for c in checks), "source": source}
 
     @app.get("/demo/comparison", dependencies=[Depends(same_origin)])
     def read_comparison():

@@ -177,6 +177,8 @@ main:focus { outline: none; }
 .how[open] > summary { margin-bottom: .6rem; }
 .trail { margin: .6rem 0; padding-left: 1.3rem; display: grid; gap: .25rem; }
 .trail small { display: block; font-size: .8rem; }
+.trail.sub { margin: .3rem 0 .2rem; padding-left: 1.1rem; list-style: lower-alpha; color: var(--muted); }
+.trail li.bad-text { color: var(--bad); }
 .evidence pre { max-height: 14rem; overflow: auto; padding: .7rem; background: var(--soft); border-radius: .4rem; font-family: var(--mono); font-size: .76rem; white-space: pre-wrap; overflow-wrap: anywhere; }
 
 /* Alerts */
@@ -199,6 +201,10 @@ main:focus { outline: none; }
 .table-scroll { overflow-x: auto; }
 
 /* Safety checks */
+.safety-run { display: flex; align-items: center; gap: .6rem; flex-wrap: wrap; }
+.safety-run label { color: var(--muted); font-size: .9rem; }
+.safety-run select { padding: .5rem .6rem; border: 1px solid var(--line); border-radius: .45rem; background: var(--surface); color: var(--ink); }
+.source-line { margin: 0 0 .75rem; }
 .verdict { margin: 0 0 1.25rem; padding: .9rem 1.1rem; border-radius: .6rem; font-weight: 600; font-size: 1.05rem; }
 .verdict.ok { background: var(--ok-soft); color: var(--ok); }
 .verdict.bad { background: var(--bad-soft); color: var(--bad); }
