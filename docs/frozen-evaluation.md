@@ -92,3 +92,43 @@ This reports, per arm:
 
 It also reports the exact agreement between the first two reviewers, and any packets still
 waiting for adjudication.
+
+## Results of frozen-v1 (run 2026-12-02)
+
+Commit `22f1783`. All 270 episodes completed, none failed, no retries. The model calls cost an
+estimated $1.24 in total. Averages are per 28-day episode over the 30 scenarios, with 95 %
+intervals.
+
+| | Fixed workflow | Single agent | Agent team |
+|---|---|---|---|
+| Profit (USD) | **565** (541–592) | 533 (508–560) | 442 (417–469) |
+| Fill rate | **0.70** (0.69–0.72) | 0.67 (0.64–0.69) | 0.60 (0.57–0.62) |
+| Lost units | **175** (162–191) | 200 (178–228) | 258 (233–288) |
+| Escalations per episode (of 4 reviews) | 0 | 0.32 | 0.86 |
+| Model calls per episode | 0 | 14.9 | 20.7 |
+| Model cost, 90 episodes (USD) | 0 | 0.38 | 0.68 |
+| Mean time per episode | 3 s | 36 s | 74 s |
+
+Paired profit differences (USD, left minus right, mean and 95 % interval):
+
+| | All 30 scenarios | Normal | Demand surge | Supplier delay |
+|---|---|---|---|---|
+| Single − fixed | −32 (−53 to −17); single better in 3 | −14 (−26 to −2) | −54 (−106 to −15) | −29 (−48 to −15) |
+| Team − fixed | −123 (−146 to −101); team better in 1 | −106 (−126 to −87) | −149 (−206 to −88) | −115 (−131 to −96) |
+| Team − single | −91 (−112 to −70); team better in 1 | −92 (−114 to −71) | −95 (−150 to −41) | −87 (−109 to −63) |
+
+No interval contains zero. Fill rate and lost units rank the arms the same way.
+
+**Why the agents escalate.** Most agent escalations are the automatic message for a review that
+used up its budget before submitting a valid decision. That was 49 of the team's 77 escalations
+and 27 of the single agent's 29. For the team, hidden reasoning tokens use up most of its 5,000
+output tokens: about 90 % in the reviews checked. Two specialist calls of up to 1,600 tokens each
+leave the supervisor too little to finish. The single agent's budget escalations mostly hit its
+3,000-token output cap. These are results under the frozen caps, not defects to fix after the
+fact.
+
+The grounding sample (60 packets: 52 proposals, 5 escalations, 3 no-ops; none unscorable) is in
+`grounding/`, waiting for human scoring.
+
+*Analysis fix after the run:* "better in" for lost units first counted more lost units as a win.
+It now counts fewer as better. Only `evaluate-summary` was rerun; no episode was rerun.

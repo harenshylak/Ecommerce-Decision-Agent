@@ -44,6 +44,7 @@ GRID = {
 # Worst case for one agent episode: four reviews at the team's caps (18k input, 5k output).
 WORST_EPISODE_INPUT, WORST_EPISODE_OUTPUT = 4 * 18_000, 4 * 5_000
 METRICS = ("profit_28d_usd", "fill_rate_28d", "lost_units_28d")
+LOWER_IS_BETTER = {"lost_units_28d"}
 PAIRS = (("single_agent", "fixed"), ("multi_agent", "fixed"), ("multi_agent", "single_agent"))
 
 
@@ -381,7 +382,10 @@ def _paired(rows, left, right, families=None):
             "mean_difference": statistics.fmean(diffs) if diffs else None,
             "ci95": bootstrap_interval(diffs),
             "scenarios": len(diffs),
-            "left_better_in": sum(d > 0 for d in diffs),
+            # Lost units: fewer is better, so the left arm wins where the difference is negative.
+            "left_better_in": sum(
+                (d < 0) if metric in LOWER_IS_BETTER else (d > 0) for d in diffs
+            ),
         }
     return result
 
