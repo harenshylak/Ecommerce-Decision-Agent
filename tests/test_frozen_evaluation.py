@@ -157,6 +157,8 @@ def test_failures_are_recorded_and_excluded_from_pairs(tmp_path):
     assert team["scenarios"] == 1 and team["mean_difference"] == pytest.approx(-10.0)
     single = summary["paired"]["single_agent - fixed"]["profit_28d_usd"]
     assert single["scenarios"] == 2 and single["left_better_in"] == 2
+    lost = summary["paired"]["single_agent - fixed"]["lost_units_28d"]
+    assert lost["mean_difference"] == 0 and lost["left_better_in"] == 0  # Ties are not wins.
     assert summary["arms"]["multi_agent"]["failed"] == 2
     # Retrying only reruns the failed episodes.
     retry = FakeRunner()
